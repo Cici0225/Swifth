@@ -144,7 +144,7 @@ private struct BundledTextPage: View {
 
 // MARK: - 上游目录（改写自旧仓 UpstreamCatalog，batch16-d 落地）
 
-private struct UpstreamProject: Identifiable {
+private struct UpstreamProject: Identifiable, Sendable {
     let id: String
     let name: String
     let repoLabel: String
@@ -152,7 +152,7 @@ private struct UpstreamProject: Identifiable {
     let licenseName: String
     let licenseURL: URL
     /// 随包许可证全文（读不到为 nil，详情页如实标注并给链接）。
-    let licenseText: () -> String?
+    let licenseText: @Sendable () -> String?
 }
 
 private enum UpstreamCatalog {

@@ -41,6 +41,11 @@ targets:
       # 批次2迁入 Modules/Tieba/TiebaPure + TiebaEntry.swift 后改回
       # 旧仓的 sources/excludes（含 LICENSE、LICENSES 随 framework）。
       - path: Modules/Tieba
+        excludes:
+          # 修编译 #22：TiebaUserProfileAPI 依赖 TiebaAPI/RequestBuilder/
+          # UserProfileMapper/Profile protobuf，属 batch14 贴吧 Live 闭包，
+          # 未迁入前暂排除（文件保留，batch14 迁入依赖后删此排除恢复）。
+          - "TiebaPure/Core/Network/TiebaUserProfileAPI.swift"
     dependencies:
       - package: SwiftProtobuf
         product: SwiftProtobuf

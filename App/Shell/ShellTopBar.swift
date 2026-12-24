@@ -72,10 +72,10 @@ final class ModuleTopBarState {
     }
 }
 
-struct ModuleTopBar<Capsule: View, CircleButton: View>: View {
+struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
     let title: String
     let compact: Bool
-    @ViewBuilder var capsule: () -> Capsule
+    @ViewBuilder var capsule: () -> CapsuleContent
     @ViewBuilder var circleButton: () -> CircleButton
     @Namespace private var glassNamespace
 
@@ -149,10 +149,10 @@ struct ModuleTopBar<Capsule: View, CircleButton: View>: View {
 
 extension View {
     /// 挂四模块统一顶栏：内容顶部占位恒定，顶栏 overlay。
-    func moduleTopBar<Capsule: View, CircleButton: View>(
+    func moduleTopBar<CapsuleContent: View, CircleButton: View>(
         title: String,
         state: ModuleTopBarState,
-        @ViewBuilder capsule: @escaping () -> Capsule,
+        @ViewBuilder capsule: @escaping () -> CapsuleContent,
         @ViewBuilder circleButton: @escaping () -> CircleButton
     ) -> some View {
         self

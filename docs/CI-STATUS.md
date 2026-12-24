@@ -1,0 +1,5 @@
+# CI 状态记录
+
+- run #24（commit `5918ba9`）：Build job 未被 macos-15 hosted runner 接走，排队约 15 分钟后取消；无 step 执行、无编译错误。annotations：`The job was not acquired by Runner of type hosted even after multiple attempts` + macOS arm64 容量提示。
+- 结论：runner 容量问题，非代码问题；run23 的 Swift6 并发修复尚未被 CI 验证。
+- 本文件提交用于重新触发 CI 验证同一代码。

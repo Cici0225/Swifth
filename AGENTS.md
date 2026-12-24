@@ -75,3 +75,31 @@ iOS 26 起，全 target Swift 6 语言模式，构建真相源 `project.yml`。
 - CI 固定 macos-15 + `sudo xcode-select -s /Applications/Xcode_26.3.app`；
   runner 排队取消与编译失败严格区分汇报，不盲目连环重试。
   workflow 文件连接器无写权限，修改走网页端。
+
+## 信息流 / 详情统一硬规则（2026-12-24 落实）
+
+各平台（贴吧/知乎/微博/X）信息流页面与信息展开（详情）页面
+**全部统一**，无平台例外：
+
+- 信息流唯一容器 `UnifiedFeedView`（`App/Unified/UnifiedFeed.swift`），
+  卡片唯一 `UnifiedCard`，详情唯一 `UnifiedDetailView`
+  （`UnifiedDetailScaffold.swift` + `UnifiedDetailChrome.swift`），
+  评论唯一 `UnifiedCommentList`。同一套组件、同一布局、同一转场
+  （zoom）、同一三大键语义，进哪个平台无差别。
+- 平台层（`Modules/*` 与 `App/Pages/*Provider.swift`）只留：
+  登录 + 内容接口 + 账号宿主 + 数据适配/字段映射
+  （平台模型 → `UnifiedPost/UnifiedComment/UnifiedAuthor`）。
+  **禁止平台自带信息流/详情 UI**：不得新增平台专属
+  Feed/Card/Detail/Comment View，不得宿主上游原生页面
+  （TiebaPure、Zhihu Views、Tidemeld UI 等），不得在页面文件里
+  自绘卡片/详情布局绕过统一层。
+- 平台独有字段先扩统一模型（`UnifiedModel.swift`）再由统一层渲染；
+  平台独有正文形态只进统一详情的正文渲染（bodyBlocks），
+  不另开详情页。无接口能力如实占位（降级标注/空态），不编造
+  平台专属页面充数。
+- 非信息流列表（吧列表、消息通知等）同样走统一行组件
+  `UnifiedListRow`（`App/Unified/UnifiedListRow.swift`），
+  页面只做字段映射，不自绘行布局。
+- 新增/修改页面时自检：grep 平台页不得出现自带
+  List/ScrollView 信息流、自绘卡片、平台 Detail View；
+  规范与核对表见 `docs/UNIFY-FEED-DETAIL.md`，变更同步更新该表。

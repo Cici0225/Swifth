@@ -22,24 +22,14 @@ struct TiebaForumListPage: View {
             }
             ForEach(forums) { forum in
                 NavigationLink(value: forum) {
-                    HStack(spacing: 12) {
-                        UnifiedAvatarView(author: UnifiedAuthor(
+                    // 统一行组件，贴吧只做字段映射（批次6收编）
+                    UnifiedListRow(
+                        author: UnifiedAuthor(
                             id: String(forum.id), name: forum.name,
-                            avatarURL: forum.avatarURL), size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(forum.name).font(.body.weight(.medium))
-                            if let members = forum.memberCount {
-                                Text("\(members) 关注").font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if !forum.levelName.isEmpty {
-                            Text(forum.levelName).font(.caption)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .glassEffect(.regular, in: .capsule)
-                        }
-                    }
+                            avatarURL: forum.avatarURL),
+                        title: forum.name,
+                        subtitle: forum.memberCount.map { "\($0) 关注" },
+                        badge: forum.levelName.isEmpty ? nil : forum.levelName)
                 }
             }
         }

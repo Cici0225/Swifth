@@ -60,19 +60,15 @@ struct WeiboNoticesPage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(items) { notice in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(notice.actorName)
-                                .font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(notice.summary)
-                                .font(.subheadline).lineLimit(3)
-                        }
-                        Spacer()
-                        Text(kind.label)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .glassEffect(.regular, in: .capsule)
-                    }
+                    // 统一行组件，微博只做字段映射（批次6收编）
+                    UnifiedListRow(
+                        author: UnifiedAuthor(
+                            id: notice.actorID, name: notice.actorName,
+                            avatarURL: notice.actorAvatarURL),
+                        title: notice.actorName,
+                        subtitle: notice.summary,
+                        badge: kind.label,
+                        subtitleLineLimit: 3)
                 }
                 .listStyle(.plain)
             }

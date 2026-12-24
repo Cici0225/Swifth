@@ -137,7 +137,8 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
                         .clipShape(Circle())
                         .glassEffect(.regular.interactive(), in: Circle())
                         .contentShape(Circle())
-                        .glassEffectID("topBarCircle", in: glassNamespace)
+                        // 批次10：圆钮不参与 glass morph（glassEffectID
+                        // 与 offset 组合真机不显形），独立玻璃圆保底可见。
                         .offset(x: width - m.horizontalPadding
                                     - m.circleDiameter,
                                 y: capsuleY)

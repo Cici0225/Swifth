@@ -8,7 +8,9 @@ import ZhihuModule
 
 struct ZhihuProvider: PlatformContentProvider {
     let platform: UnifiedPlatform = .zhihu
-    var service: any ZhihuCoreService = UnavailableZhihuCoreService()
+    // batch11：默认换真实现（batch10 ZhihuLiveCoreService）；
+    // Unavailable 仅保留给测试注入。
+    var service: any ZhihuCoreService = ZhihuLiveCoreService()
 
     func feed(mode: FeedMode, cursor: String?) async throws -> FeedPage {
         let surface: ZhihuFeedSurface = mode == .following ? .following : .home

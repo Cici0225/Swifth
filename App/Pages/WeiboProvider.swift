@@ -10,7 +10,8 @@ import WeiboModule
 
 struct WeiboProvider: PlatformContentProvider {
     let platform: UnifiedPlatform = .weibo
-    var service: any WeiboCoreService = UnavailableWeiboCoreService()
+    // batch11：默认换真实现（batch10 LiveWeiboCoreService）。
+    var service: any WeiboCoreService = LiveWeiboCoreService()
 
     func feed(mode: FeedMode, cursor: String?) async throws -> FeedPage {
         let page = mode == .following
@@ -20,13 +21,87 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     func detail(postID: UnifiedPostID) async throws -> UnifiedPost {
-        Self.unifiedPost(try await service.detail(id: postID.rawID, owner: ""))
+        try await detail(postID: postID, routeOwner: "")
+    }
+
+    /// batch12 H8：协议已带 routeOwner/authorID 重载，
+    /// 统一详情页传 post.routeOwner + post.author.id。
+    /// 无 owner 旧入口回退当前账号（微博主会话语义明确），
+    /// 评论 authorID 缺失时 Live 层从同 owner 缓存补、
+    /// 补不到如实抛错，不再 uid="" 碰运气。
+    func detail(postID: UnifiedPostID, routeOwner: String) async throws -> UnifiedPost {
+        try await detail(postID: postID, routeOwner: routeOwner, authorID: "")
+    }
+
+    func detail(postID: UnifiedPostID, routeOwner: String, authorID: String)
+        async throws -> UnifiedPost
+    {
+        Self.unifiedPost(try await service.detail(id: postID.rawID, owner: routeOwner))
     }
 
     func comments(postID: UnifiedPostID, cursor: String?) async throws -> [UnifiedComment] {
+        try await comments(postID: postID, routeOwner: "", authorID: "", cursor: cursor)
+    }
+
+    func comments(postID: UnifiedPostID, authorID: String, cursor: String?)
+        async throws -> [UnifiedComment]
+    {
+        try await comments(
+            postID: postID, routeOwner: "", authorID: authorID, cursor: cursor)
+    }
+
+    func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
+                  cursor: String?) async throws -> [UnifiedComment]
+    {
         let page = try await service.commentsPage(
-            statusID: postID.rawID, authorID: "", cursor: cursor, hot: true)
+            statusID: postID.rawID, authorID: authorID, owner: routeOwner,
+            cursor: cursor, hot: true)
         return page.items.map(Self.unifiedComment)
+    }
+
+    // MARK: batch12 H17 入口（旧协议方法无 UI 入口，现 Provider 层接通，
+    // 页面见 WeiboPages 热搜/作者帖；楼中楼/评论赞供统一详情页调用）
+
+    func hotSearch() async throws -> [WeiboHotItem] {
+        try await service.hotSearchItems()
+    }
+
+    func authorProfile(uid: String) async throws -> WeiboAuthorSummary {
+        try await service.authorProfile(uid: uid, screenName: nil)
+    }
+
+    func authorFeed(uid: String, cursor: String?) async throws -> FeedPage {
+        Self.feedPage(try await service.authorPostsPage(uid: uid, cursor: cursor))
+    }
+
+    func commentReplies(commentID: String, authorID: String, routeOwner: String = "",
+                        cursor: String?) async throws -> [UnifiedComment]
+    {
+        let page = try await service.commentRepliesPage(
+            commentID: commentID, authorID: authorID, owner: routeOwner,
+            cursor: cursor)
+        return page.items.map(Self.unifiedComment)
+    }
+
+    func setCommentLiked(commentID: String, routeOwner: String = "",
+                         liked: Bool) async throws
+    {
+        try await service.setCommentLiked(id: commentID, owner: routeOwner, liked: liked)
+    }
+
+    func validateLogin() async throws -> UnifiedAccount {
+        _ = try await service.validateLogin()
+        return await account()
+    }
+
+    func logout() async throws {
+        try await service.logout()
+    }
+
+    /// 刷新未读并返回总数（边界模型已承载 unreadTotal）。
+    func refreshUnread() async -> Int {
+        await service.refreshUnread()
+        return await service.accountSummary().unreadTotal
     }
 
     func search(query: String) async throws -> FeedPage {
@@ -45,7 +120,11 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     func setLiked(postID: UnifiedPostID, liked: Bool) async throws {
-        try await service.setLiked(id: postID.rawID, liked: liked)
+        try await setLiked(postID: postID, routeOwner: "", liked: liked)
+    }
+
+    func setLiked(postID: UnifiedPostID, routeOwner: String, liked: Bool) async throws {
+        try await service.setLiked(id: postID.rawID, owner: routeOwner, liked: liked)
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
@@ -55,10 +134,17 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
+        try await setFollowingAuthor(author, routeOwner: "", following: following)
+    }
+
+    func setFollowingAuthor(_ author: UnifiedAuthor, routeOwner: String,
+                            following: Bool) async throws
+    {
         guard !author.id.isEmpty else {
             throw UnifiedError.unsupported("微博关注需要 uid")
         }
-        _ = try await service.setFollowing(uid: author.id, following: following)
+        _ = try await service.setFollowing(
+            uid: author.id, owner: routeOwner, following: following)
     }
 
     // MARK: 映射唯一落点
@@ -85,7 +171,8 @@ struct WeiboProvider: PlatformContentProvider {
             viewerState: UnifiedViewerState(
                 isLiked: item.liked, isFollowingAuthor: item.authorFollowing),
             kindLabel: item.isPinned ? "置顶" : nil,
-            actionText: item.region ?? item.sourceText)
+            // H12 降级缓存标注优先于地区/来源展示。
+            actionText: item.cacheNote ?? item.region ?? item.sourceText)
     }
 
     static func unifiedMedia(_ m: WeiboMediaSummary) -> UnifiedMedia {

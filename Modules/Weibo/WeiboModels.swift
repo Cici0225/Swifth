@@ -45,6 +45,9 @@ public struct WeiboPostSummary: Hashable, Sendable, Identifiable {
     public var likesCount: Int = 0
     public var liked: Bool = false
     public var quoted: WeiboPostBox? = nil  // 转发原帖
+    /// batch12 H12：detail 网络失败回退列表缓存时标注降级，
+    /// UI 须明示「缓存内容」，不得冒充详情成功。
+    public var cacheNote: String? = nil
     public var isAd: Bool = false
     public var isPinned: Bool = false
     public init() {}
@@ -82,14 +85,20 @@ public struct WeiboCommentSummary: Hashable, Sendable, Identifiable {
     public init() {}
 }
 
+/// batch12 H9：与内部 NoticeKind 四路对齐。旧边界四类
+/// （comments/mentions/likes/followers）与内部四路
+/// （comments/mentionStatuses/mentionComments/likes）不对齐：
+/// mentions 双路合并单 cursor 必重复/漏项，followers 无接口
+/// 恒 unsupported 却展示 tab。现拆 @我的微博/@我的评论
+/// 两类各自单 cursor 分页，followers 移除（无接口不展示）。
 public enum WeiboNoticeKind: String, CaseIterable, Sendable, Hashable {
-    case comments, mentions, likes, followers
+    case comments, mentionStatuses, mentionComments, likes
     public var label: String {
         switch self {
         case .comments: return "评论"
-        case .mentions: return "@我"
+        case .mentionStatuses: return "@我的微博"
+        case .mentionComments: return "@我的评论"
         case .likes: return "赞"
-        case .followers: return "关注"
         }
     }
 }
@@ -137,6 +146,11 @@ public struct WeiboAccountSummary: Hashable, Sendable {
     public var id: String? = nil
     public var name: String? = nil
     public var avatarURL: URL? = nil
+    /// batch12 H17：未读总数进边界模型（旧 refreshUnread
+    /// 结果无字段承载，调用也无可见效果）。key 为
+    /// WeiboNoticeKind.rawValue。
+    public var unreadTotal: Int = 0
+    public var unreadCounts: [String: Int] = [:]
     public var isLoggedIn: Bool { id != nil }
     public init() {}
 }
@@ -151,7 +165,14 @@ public final class XPostBox: @unchecked Sendable, Hashable {
 }
 
 public struct XPostSummary: Hashable, Sendable, Identifiable {
+    /// batch12 H14：id 为条目 id（转发外层 id，列表身份），
+    /// originalID 为原帖 id（详情/点赞/转发打原帖）。
+    /// 旧投影 id=originalID，同一原帖被多人转发时 id 碰撞、
+    /// repostedByID 丢失。非转发条目两者相等。
     public var id: String = ""
+    public var entryID: String = ""
+    public var originalID: String = ""
+    public var repostedByID: String? = nil
     public var owner: String = ""
     public var authorID: String = ""
     public var authorName: String = ""

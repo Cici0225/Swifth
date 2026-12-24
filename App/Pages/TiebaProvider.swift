@@ -9,10 +9,16 @@ import TiebaModule
 // TiebaCoreService.threadDetail/threadPosts 提供，收编进统一详情。
 // 无发布接口。搜索结果经 UnifiedFilterRules 过滤（旧 searchPage
 // 注释称已过滤、实现未过滤，此处补齐）。
+// batch12 签名落地（E-03/E-04，见 NOTES.md）：following 模式抛
+// unsupported 隐藏；点赞/收藏需 firstPostID，经列表/详情映射时
+// 缓存的 summary.firstPostID 带入，缺失如实抛错不编造。
 
 struct TiebaProvider: PlatformContentProvider {
     let platform: UnifiedPlatform = .tieba
     var service: any TiebaCoreService = UnavailableTiebaCoreService()
+    /// threadID -> firstPostID（E-03）：统一层 setLiked/setCollected
+    /// 只有 postID，主楼 id 在 feed/detail 映射时登记于此。
+    var firstPostIDs = TiebaFirstPostIDCache()
 
     func feed(mode: FeedMode, cursor: String?) async throws -> FeedPage {
         let page: TiebaPage<TiebaThreadSummary>
@@ -20,13 +26,15 @@ struct TiebaProvider: PlatformContentProvider {
         case .recommend:
             page = try await service.aggregateThreads(cursor: cursor)
         case .following:
-            page = try await service.followingForumsThreads(cursor: cursor)
+            // E-04 砍 following：Core 无对应接口，如实抛 unsupported，
+            // App 层应隐藏贴吧 following 入口（见 NOTES.md 登记）。
+            throw UnifiedError.unsupported("贴吧关注流未接入")
         }
-        return Self.feedPage(page)
+        return feedPage(page)
     }
 
     func forumFeed(forumID: Int64, forumName: String, cursor: String?) async throws -> FeedPage {
-        Self.feedPage(try await service.forumThreads(
+        feedPage(try await service.forumThreads(
             forumID: forumID, forumName: forumName, cursor: cursor))
     }
 
@@ -39,6 +47,10 @@ struct TiebaProvider: PlatformContentProvider {
             throw UnifiedError.unsupported("帖子 ID 无效")
         }
         let detail = try await service.threadDetail(threadID: threadID)
+        firstPostIDs.record(detail.summary)
+        if let first = detail.firstPost {
+            firstPostIDs.record(threadID: threadID, firstPostID: first.id)
+        }
         var post = Self.unifiedPost(detail.summary)
         if let first = detail.firstPost {
             post.bodyBlocks = first.blocks.map(Self.unifiedBlock)
@@ -57,7 +69,7 @@ struct TiebaProvider: PlatformContentProvider {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return FeedPage() }
         let page = try await service.searchThreads(keyword: keyword, cursor: nil)
-        var result = Self.feedPage(page)
+        var result = feedPage(page)
         result.posts = UnifiedFilterStore.load().apply(to: result.posts)
         return result
     }
@@ -76,14 +88,22 @@ struct TiebaProvider: PlatformContentProvider {
         guard let threadID = Int64(postID.rawID) else {
             throw UnifiedError.unsupported("帖子 ID 无效")
         }
-        try await service.setThreadLiked(threadID: threadID, liked: liked)
+        guard let firstPostID = firstPostIDs.firstPostID(for: threadID) else {
+            throw UnifiedError.unsupported("缺少主楼 ID，请先打开帖子详情")
+        }
+        try await service.setThreadLiked(
+            threadID: threadID, firstPostID: firstPostID, liked: liked)
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
         guard let threadID = Int64(postID.rawID) else {
             throw UnifiedError.unsupported("帖子 ID 无效")
         }
-        try await service.setThreadCollected(threadID: threadID, collected: collected)
+        guard let firstPostID = firstPostIDs.firstPostID(for: threadID) else {
+            throw UnifiedError.unsupported("缺少主楼 ID，请先打开帖子详情")
+        }
+        try await service.setThreadCollected(
+            threadID: threadID, firstPostID: firstPostID, collected: collected)
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
@@ -95,8 +115,10 @@ struct TiebaProvider: PlatformContentProvider {
 
     // MARK: - 映射（唯一落点，禁止页面自拼）
 
-    static func feedPage(_ page: TiebaPage<TiebaThreadSummary>) -> FeedPage {
-        FeedPage(posts: page.items.map(unifiedPost), nextCursor: page.nextCursor)
+    func feedPage(_ page: TiebaPage<TiebaThreadSummary>) -> FeedPage {
+        page.items.forEach(firstPostIDs.record)
+        return FeedPage(posts: page.items.map(Self.unifiedPost),
+                        nextCursor: page.nextCursor)
     }
 
     static func unifiedPost(_ thread: TiebaThreadSummary) -> UnifiedPost {
@@ -152,5 +174,31 @@ struct TiebaProvider: PlatformContentProvider {
             viewerState: UnifiedViewerState(isLiked: post.isLiked),
             replies: post.subposts.map(unifiedComment),
             floorLabel: post.floor.map { "\($0)楼" })
+    }
+}
+
+/// threadID -> firstPostID 线程安全缓存（batch12，E-03）。
+/// Provider 是 struct 且会被复制，缓存本体用引用类型共享；
+/// 只存正数主楼 id，缺失返回 nil 由调用方如实抛错。
+final class TiebaFirstPostIDCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Int64: Int64] = [:]
+
+    func record(_ summary: TiebaThreadSummary) {
+        guard let firstPostID = summary.firstPostID else { return }
+        record(threadID: summary.id, firstPostID: firstPostID)
+    }
+
+    func record(threadID: Int64, firstPostID: Int64) {
+        guard firstPostID > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        values[threadID] = firstPostID
+    }
+
+    func firstPostID(for threadID: Int64) -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[threadID]
     }
 }

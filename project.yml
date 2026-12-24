@@ -57,8 +57,8 @@ targets:
     type: framework
     platform: iOS
     sources:
-      # 批次3迁入 Modules/Zhihu/ZhihuPlusPlus 后改回旧仓
-      # sources/excludes（Assets/表情放 App resources，LICENSE 随包）。
+      # batch10 已迁入 Modules/Zhihu 全量（含 Login/），递归收源；
+      # Assets/表情/LICENSE 未取到，落位规则见 CHANGES.md。
       - path: Modules/Zhihu
     settings:
       base:
@@ -72,9 +72,12 @@ targets:
     type: framework
     platform: iOS
     sources:
-      # 批次4迁入 Modules/Weibo/ios/Tidemeld 后改回旧仓
-      # sources/excludes（Assets 放 App resources，protocol 资源入 App）。
+      # batch10 已迁入 Modules/Weibo 全量 Core/Data，递归收源；
+      # protocol/x-web.json 运行时按 Bundle.main 读取，放 App
+      # 包根（见 Swifth target），此处排除防 framework 重复拷贝。
       - path: Modules/Weibo
+        excludes:
+          - "protocol/x-web.json"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.weibo
@@ -88,12 +91,18 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # batch11：X 协议录制值入 App 包根，WeiboLiveCoreService
+      # 以 Bundle.main.url(forResource:"x-web") 读取；缺失时
+      # X 入口显式报错（xSpecError），不再静默空 spec。
+      - path: Modules/Weibo/protocol/x-web.json
+        buildPhase: resources
       # 批次5图标定稿后加回：
       # - path: App/AppIcon.icon
       #   buildPhase: resources
       # 并恢复 ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon。
-      # 知乎/微博 Assets、表情平铺、x-web.json、LICENSE/PRIVACY/TERMS
-      # 等 App resources 在批次3/4 迁入时按旧仓结论逐项加回。
+      # 仍未落位（文件未取到、不得引用不存在路径）：
+      # 知乎表情平铺包根、Assets 合并、LICENSE/PRIVACY/TERMS
+      # 分置，见 batch11 CHANGES.md 未完成项。
     dependencies:
       - target: TiebaModule
         embed: true
@@ -113,7 +122,6 @@ targets:
         PRODUCT_NAME: Swifth
         # 模块名避开标准库保留名（沿用旧仓 SwiftApp 教训）；显示名 Swifth。
         PRODUCT_MODULE_NAME: SwifthApp
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         # 生成的 Info.plist 默认不含 MinimumOSVersion，Package 自检需要。
         INFOPLIST_KEY_MinimumOSVersion: "26.0"

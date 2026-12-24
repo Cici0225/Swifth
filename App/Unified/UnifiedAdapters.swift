@@ -22,6 +22,42 @@ protocol PlatformContentProvider: Sendable {
     func setLiked(postID: UnifiedPostID, liked: Bool) async throws
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws
+
+    // batch12 H8：带来源帖 routeOwner/authorID 的重载。
+    // 统一详情页持有 UnifiedPost，必须把 post.routeOwner 与
+    // post.author.id 透传进来；旧协议只有 postID，Provider
+    // 只能硬编码空串，多账号写操作落错账号。默认实现转发
+    // 无 owner 版（知乎/贴吧单账号平台沿用），微博/X 覆盖
+    // 真路由。无 owner 的旧入口保留兼容，但微博/X 在
+    // 多账号且无 owner 时如实抛错、不猜账号。
+    func detail(postID: UnifiedPostID, routeOwner: String, authorID: String)
+        async throws -> UnifiedPost
+    func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
+                  cursor: String?) async throws -> [UnifiedComment]
+    func setLiked(postID: UnifiedPostID, routeOwner: String, liked: Bool) async throws
+    func setFollowingAuthor(_ author: UnifiedAuthor, routeOwner: String,
+                            following: Bool) async throws
+}
+
+extension PlatformContentProvider {
+    func detail(postID: UnifiedPostID, routeOwner: String, authorID: String)
+        async throws -> UnifiedPost
+    {
+        try await detail(postID: postID)
+    }
+    func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
+                  cursor: String?) async throws -> [UnifiedComment]
+    {
+        try await comments(postID: postID, cursor: cursor)
+    }
+    func setLiked(postID: UnifiedPostID, routeOwner: String, liked: Bool) async throws {
+        try await setLiked(postID: postID, liked: liked)
+    }
+    func setFollowingAuthor(_ author: UnifiedAuthor, routeOwner: String,
+                            following: Bool) async throws
+    {
+        try await setFollowingAuthor(author, following: following)
+    }
 }
 
 enum UnifiedError: Error, Sendable {

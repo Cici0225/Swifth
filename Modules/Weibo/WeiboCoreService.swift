@@ -34,6 +34,38 @@ public protocol WeiboCoreService: Sendable {
     func setLiked(id: String, liked: Bool) async throws
     func setCommentLiked(id: String, liked: Bool) async throws
     func setFollowing(uid: String, following: Bool) async throws -> Bool
+
+    // batch12 H8：带来源账号 owner 的重载，写操作/评论不得
+    // 落错账号。owner 形如 "weibo:<uid>"，空串=当前账号
+    //（微博主会话有明确当前账号语义）。默认实现转发无
+    // owner 版，供占位实现沿用；Live 必须真按 owner 路由。
+    func commentsPage(statusID: String, authorID: String, owner: String,
+                      cursor: String?, hot: Bool) async throws -> WeiboPage<WeiboCommentSummary>
+    func commentRepliesPage(commentID: String, authorID: String, owner: String,
+                            cursor: String?) async throws -> WeiboPage<WeiboCommentSummary>
+    func setLiked(id: String, owner: String, liked: Bool) async throws
+    func setCommentLiked(id: String, owner: String, liked: Bool) async throws
+    func setFollowing(uid: String, owner: String, following: Bool) async throws -> Bool
+}
+
+public extension WeiboCoreService {
+    func commentsPage(statusID: String, authorID: String, owner: String,
+                      cursor: String?, hot: Bool) async throws -> WeiboPage<WeiboCommentSummary> {
+        try await commentsPage(statusID: statusID, authorID: authorID, cursor: cursor, hot: hot)
+    }
+    func commentRepliesPage(commentID: String, authorID: String, owner: String,
+                            cursor: String?) async throws -> WeiboPage<WeiboCommentSummary> {
+        try await commentRepliesPage(commentID: commentID, authorID: authorID, cursor: cursor)
+    }
+    func setLiked(id: String, owner: String, liked: Bool) async throws {
+        try await setLiked(id: id, liked: liked)
+    }
+    func setCommentLiked(id: String, owner: String, liked: Bool) async throws {
+        try await setCommentLiked(id: id, liked: liked)
+    }
+    func setFollowing(uid: String, owner: String, following: Bool) async throws -> Bool {
+        try await setFollowing(uid: uid, following: following)
+    }
 }
 
 public protocol XCoreService: Sendable {

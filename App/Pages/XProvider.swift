@@ -11,7 +11,8 @@ import WeiboModule
 
 struct XProvider: PlatformContentProvider {
     let platform: UnifiedPlatform = .x
-    var service: any XCoreService = UnavailableXCoreService()
+    // batch11：默认换真实现（batch10 LiveXCoreService）。
+    var service: any XCoreService = LiveXCoreService()
 
     func feed(mode: FeedMode, cursor: String?) async throws -> FeedPage {
         let page = mode == .following
@@ -21,7 +22,26 @@ struct XProvider: PlatformContentProvider {
     }
 
     func detail(postID: UnifiedPostID) async throws -> UnifiedPost {
-        let convo = try await service.detail(id: postID.rawID, owner: "")
+        try await detail(postID: postID, routeOwner: "")
+    }
+
+    /// batch12 H8/H14：协议已带 routeOwner 重载；rawID 编码
+    /// "entryID|originalID"（条目身份不碰撞，详情/写操作
+    /// 解析原帖 id 打原帖）。无 owner 且多 X 账号时 Live
+    /// 层如实抛错，不再取第一个账号猜。
+    static func originalID(from postID: UnifiedPostID) -> String {
+        postID.rawID.split(separator: "|").last.map(String.init) ?? postID.rawID
+    }
+
+    func detail(postID: UnifiedPostID, routeOwner: String) async throws -> UnifiedPost {
+        try await detail(postID: postID, routeOwner: routeOwner, authorID: "")
+    }
+
+    func detail(postID: UnifiedPostID, routeOwner: String, authorID: String)
+        async throws -> UnifiedPost
+    {
+        let convo = try await service.detail(
+            id: Self.originalID(from: postID), owner: routeOwner)
         guard let post = convo.post else {
             throw UnifiedError.unsupported("X 详情缺少焦点帖")
         }
@@ -29,17 +49,24 @@ struct XProvider: PlatformContentProvider {
     }
 
     /// 详情祖先链+回复串（统一详情页用，评论协议以回复帖映射）。
-    func conversation(postID: UnifiedPostID) async throws
+    func conversation(postID: UnifiedPostID, routeOwner: String = "") async throws
         -> (ancestors: [UnifiedPost], replies: [UnifiedPost], nextCursor: String?) {
-        let convo = try await service.detail(id: postID.rawID, owner: "")
+        let convo = try await service.detail(
+            id: Self.originalID(from: postID), owner: routeOwner)
         return (convo.ancestors.map(Self.unifiedPost),
                 convo.replies.map(Self.unifiedPost),
                 convo.nextCursor)
     }
 
     func comments(postID: UnifiedPostID, cursor: String?) async throws -> [UnifiedComment] {
+        try await comments(postID: postID, routeOwner: "", authorID: "", cursor: cursor)
+    }
+
+    func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
+                  cursor: String?) async throws -> [UnifiedComment]
+    {
         let page = try await service.repliesPage(
-            id: postID.rawID, owner: "", cursor: cursor)
+            id: Self.originalID(from: postID), owner: routeOwner, cursor: cursor)
         return page.items.map { item in
             UnifiedComment(
                 id: item.id,
@@ -68,11 +95,51 @@ struct XProvider: PlatformContentProvider {
     }
 
     func setLiked(postID: UnifiedPostID, liked: Bool) async throws {
-        try await service.setLiked(id: postID.rawID, owner: "", liked: liked)
+        try await setLiked(postID: postID, routeOwner: "", liked: liked)
+    }
+
+    func setLiked(postID: UnifiedPostID, routeOwner: String, liked: Bool) async throws {
+        try await service.setLiked(
+            id: Self.originalID(from: postID), owner: routeOwner, liked: liked)
     }
 
     func setReposted(postID: UnifiedPostID, reposted: Bool) async throws {
-        try await service.setReposted(id: postID.rawID, owner: "", reposted: reposted)
+        try await setReposted(postID: postID, routeOwner: "", reposted: reposted)
+    }
+
+    func setReposted(postID: UnifiedPostID, routeOwner: String, reposted: Bool) async throws {
+        try await service.setReposted(
+            id: Self.originalID(from: postID), owner: routeOwner, reposted: reposted)
+    }
+
+    // MARK: batch12 H17 入口（趋势/作者/校验/登出旧无 UI 入口，
+    // 页面见 WeiboPages X 趋势/作者帖，祖先链走 conversation）
+
+    func trendWords() async throws -> [String] {
+        try await service.trendWords()
+    }
+
+    func authorProfile(authorID: String, handle: String?, routeOwner: String = "")
+        async throws -> XAuthorSummary
+    {
+        try await service.authorProfile(
+            authorID: authorID, handle: handle, owner: routeOwner)
+    }
+
+    func authorFeed(authorID: String, routeOwner: String = "",
+                    cursor: String?) async throws -> FeedPage
+    {
+        Self.feedPage(try await service.authorPostsPage(
+            authorID: authorID, owner: routeOwner, cursor: cursor))
+    }
+
+    func validateLogin() async throws -> UnifiedAccount {
+        _ = try await service.validateLogin()
+        return await account()
+    }
+
+    func logout() async throws {
+        try await service.logout()
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
@@ -80,11 +147,18 @@ struct XProvider: PlatformContentProvider {
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
+        try await setFollowingAuthor(author, routeOwner: "", following: following)
+    }
+
+    func setFollowingAuthor(_ author: UnifiedAuthor, routeOwner: String,
+                            following: Bool) async throws
+    {
         guard !author.id.isEmpty else {
             throw UnifiedError.unsupported("X 关注需要作者 id")
         }
+        // routeOwner 透传；为空且多账号时 Live 层抛错不猜。
         try await service.setFollowing(
-            authorID: author.id, owner: "", following: following)
+            authorID: author.id, owner: routeOwner, following: following)
     }
 
     // MARK: 映射唯一落点
@@ -98,8 +172,12 @@ struct XProvider: PlatformContentProvider {
     }
 
     static func unifiedPost(_ item: XPostSummary) -> UnifiedPost {
-        UnifiedPost(
-            id: UnifiedPostID(platform: .x, rawID: item.id),
+        var post = UnifiedPost(
+            id: UnifiedPostID(
+                platform: .x,
+                rawID: item.entryID.isEmpty || item.entryID == item.originalID
+                    ? item.originalID
+                    : "\(item.entryID)|\(item.originalID)"),
             routeOwner: item.owner,
             author: unifiedAuthor(item),
             createdAt: item.createdAt,
@@ -117,5 +195,13 @@ struct XProvider: PlatformContentProvider {
                 isLiked: item.liked, isReposted: item.reposted),
             kindLabel: item.isPinned ? "置顶" : nil,
             actionText: item.repostedByName.map { "\($0) 转发了" })
+        if let repostedByName = item.repostedByName {
+            post.repostContext = UnifiedRepostContext(
+                author: UnifiedAuthor(
+                    id: item.repostedByID ?? "", name: repostedByName),
+                text: RichText(plain: ""),
+                createdAt: item.createdAt)
+        }
+        return post
     }
 }

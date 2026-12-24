@@ -49,6 +49,9 @@ public enum TiebaContentBlock: Hashable, Sendable, Codable {
 
 public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
     public var id: Int64
+    /// 主楼 post id（batch12，E-03）：点赞/收藏写操作必需，
+    /// 映射层从内部 ThreadSummary.firstPostID（UInt64?）转换，溢出置 nil。
+    public var firstPostID: Int64?
     public var forumID: Int64?
     public var forumName: String?
     public var title: String?
@@ -64,14 +67,16 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
     public var isPinned: Bool
     public var isFeatured: Bool
 
-    public init(id: Int64, forumID: Int64? = nil, forumName: String? = nil,
+    public init(id: Int64, firstPostID: Int64? = nil,
+                forumID: Int64? = nil, forumName: String? = nil,
                 title: String? = nil, excerpt: String = "",
                 author: TiebaAuthorSummary, createdAt: Date? = nil,
                 replyCount: Int? = nil, viewCount: Int? = nil,
                 likeCount: Int? = nil, isLiked: Bool = false,
                 isCollected: Bool = false, imageURLs: [URL] = [],
                 isPinned: Bool = false, isFeatured: Bool = false) {
-        self.id = id; self.forumID = forumID; self.forumName = forumName
+        self.id = id; self.firstPostID = firstPostID
+        self.forumID = forumID; self.forumName = forumName
         self.title = title; self.excerpt = excerpt; self.author = author
         self.createdAt = createdAt; self.replyCount = replyCount
         self.viewCount = viewCount; self.likeCount = likeCount

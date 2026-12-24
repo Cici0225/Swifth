@@ -1,4 +1,6 @@
 import SwiftUI
+import ZhihuModule
+import WeiboModule
 
 // 四模块页面（2026-12-24 顶栏新方案）：首页/关注/我的/搜索顶栏一致，
 // 见 ShellTopBar.swift 与 docs/TOPBAR.md。信息流/详情统一层不动，
@@ -57,6 +59,9 @@ struct HomePage: View {
     @State private var showingAggregateSwitch = false
 
     private var source: AggregateFeedSource {
+        // batch11：注册表确认真 Provider——知乎/微博/X 的
+        // Provider 默认 service 已换 Live 实现（见各 Provider
+        // 文件），此处无需注入占位；贴吧随贴吧批次。
         AggregateFeedSource(providers: [
             .weibo: WeiboProvider(),
             .tieba: TiebaProvider(),
@@ -177,9 +182,16 @@ struct FollowingPage: View {
 struct MyPage: View {
     // 胶囊搜索框「搜索设置项」只搜设置项（即时过滤设置列表，
     // 账号区不受影响），右侧设置圆钮。
+    // batch11：账号区接真状态与登录宿主（LoginHosts.swift）——
+    // 点未登录平台进登录页，点已登录平台可登出/重新登录；
+    // 状态来自各 Provider.account()，不再恒显「未登录」。
+    // 贴吧登录随贴吧批次，本批仍占位标注。
     @State private var topBar = ModuleTopBarState()
     @State private var settingsQuery = ""
     @State private var showingSettings = false
+    @State private var accountNames: [UnifiedPlatform: String] = [:]
+    @State private var loginPlatform: UnifiedPlatform?
+    @State private var managePlatform: UnifiedPlatform?
 
     private static let settingItems: [(title: String, icon: String)] = [
         ("账号与数据", "person.crop.circle"),
@@ -202,14 +214,39 @@ struct MyPage: View {
     var body: some View {
         NavigationStack {
             List {
+                // 批次10：顶部占位，搜索胶囊不压账号区
+                Section { Color.clear.frame(height: 4) }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 Section("账号") {
                     ForEach([UnifiedPlatform.weibo, .tieba, .zhihu, .x],
                             id: \.self) { platform in
-                        HStack {
-                            Text(platform.rawValue)
-                            Spacer()
-                            Text("未登录").foregroundStyle(.secondary)
+                        Button {
+                            if platform == .tieba {
+                                // 贴吧登录宿主未接入，不冒充可达。
+                                return
+                            }
+                            if accountNames[platform] == nil {
+                                loginPlatform = platform
+                            } else {
+                                managePlatform = platform
+                            }
+                        } label: {
+                            HStack {
+                                Text(platform.rawValue)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(accountNames[platform]
+                                     ?? (platform == .tieba ? "未登录（接入中）" : "未登录"))
+                                    .foregroundStyle(.secondary)
+                                if platform != .tieba {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 Section("设置") {
@@ -244,7 +281,55 @@ struct MyPage: View {
                 UnifiedEmptyState(title: "设置", systemImage: "gearshape",
                                   message: "设置批次接入中")
             }
+            .sheet(item: $loginPlatform) { platform in
+                AccountLoginHostView(platform: platform) {
+                    Task { await refreshAccounts() }
+                }
+            }
+            .confirmationDialog(
+                managePlatform.map { "\($0.rawValue)账号" } ?? "账号",
+                isPresented: Binding(
+                    get: { managePlatform != nil },
+                    set: { if !$0 { managePlatform = nil } }),
+                titleVisibility: .visible
+            ) {
+                if let platform = managePlatform {
+                    Button("重新登录") {
+                        managePlatform = nil
+                        loginPlatform = platform
+                    }
+                    Button("登出", role: .destructive) {
+                        managePlatform = nil
+                        Task { await logout(platform) }
+                    }
+                }
+                Button("取消", role: .cancel) { managePlatform = nil }
+            }
+            .task { await refreshAccounts() }
         }
+    }
+
+    private func refreshAccounts() async {
+        // 顺序微博/贴吧/知乎/X；贴吧本批不查（登录未接入）。
+        let weibo = await WeiboProvider().account()
+        let zhihu = await ZhihuProvider().account()
+        let x = await XProvider().account()
+        var names: [UnifiedPlatform: String] = [:]
+        if let author = weibo.author { names[.weibo] = author.name }
+        if let author = zhihu.author { names[.zhihu] = author.name }
+        if let author = x.author { names[.x] = author.name }
+        accountNames = names
+    }
+
+    private func logout(_ platform: UnifiedPlatform) async {
+        // 登出走各 Live 服务（清凭据与缓存），失败也刷新状态如实呈现。
+        switch platform {
+        case .weibo: try? await LiveWeiboCoreService().logout()
+        case .zhihu: try? await ZhihuLiveCoreService().logout()
+        case .x: try? await LiveXCoreService().logout()
+        case .tieba: break
+        }
+        await refreshAccounts()
     }
 }
 

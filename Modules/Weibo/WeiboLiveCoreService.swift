@@ -744,9 +744,9 @@ public struct LiveWeiboCoreService: WeiboCoreService {
                     isNetworkFailure = error is URLError
                 }
                 guard isNetworkFailure,
-                      let cached = await MainActor.run({
+                      let cached: Status? = await MainActor.run {
                           WeiboCoreGraph.shared.cachedStatus(id, owner: resolvedOwner)
-                      })
+                      }
                 else { throw error }
                 var summary = WeiboProjection.post(cached, owner: resolvedOwner)
                 summary.cacheNote = "网络失败，显示缓存内容"
@@ -1068,7 +1068,7 @@ public struct LiveXCoreService: XCoreService {
     private func runX<T: Sendable>(
         owner: String = "",
         _ action: @Sendable (
-            SocialAccount, XWebAPI, @Sendable (Cookies) async -> Void
+            SocialAccount, XWebAPI, @escaping @Sendable (Cookies) async -> Void
         ) async throws -> T
     ) async throws -> T {
         let (account, api, onCookies) = try await MainActor.run {

@@ -5,3 +5,4 @@
 - run #26（commit `dd823d6`）：ci-retry 触发后约 15 分钟，按要求再次重跑触发。
 - 结论：runner 容量问题，非代码问题；run23 的 Swift6 并发修复尚未被 CI 验证。
 - 本文件提交用于重新触发 CI 验证同一代码。
+- run #33（commit `dfa41a8`，batch16）：排队超 15 分钟未见接走，重触发 CI 验证同一代码。

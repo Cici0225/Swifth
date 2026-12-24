@@ -3,7 +3,8 @@ import Foundation
 // Swifth 知乎 Core 迁入（batch10）：源 Core/Router.swift 改写。
 // 只保留链接解析（FeedParser ComponentCard / FeedTarget.route 依赖）；
 // Router 导航栈、safariURL、scrollToTop 属壳层统一导航，不迁入模块。
-// VideoPlayback 播放属统一图片/媒体层，不迁；视频只保留标识与内部链接。
+// batch14：视频播放已迁入（ZhihuAPI.videoPlaybackURL +
+// 统一详情视频块），本文件只保留标识与链接解析。
 
 struct ZhihuVideoTarget: Hashable, Sendable {
     var videoID: String
@@ -23,6 +24,9 @@ enum ZhihuRoute: Hashable, Sendable {
     case pin(String)
     case people(String)
     case video(ZhihuVideoTarget)
+    // batch14：独立视频页 /zvideo/<id>（旧 route 只给 web，
+    // feed 里是打不开的死条目；现解析为内容标识走统一详情+播放）。
+    case zvideo(String)
     case web(URL)
 }
 
@@ -69,7 +73,9 @@ enum ZhihuLinkResolver {
             case "people", "member", "members", "org":
                 if normalized.count >= 2 { return .people(normalized[1]) }
             case "video":
-                if normalized.count >= 2 { return .video(ZhihuVideoTarget(videoID: normalized[1], contentID: "0", contentType: "answer")) }
+                if normalized.count >= 2, !normalized[1].isEmpty { return .video(ZhihuVideoTarget(videoID: normalized[1], contentID: "0", contentType: "answer")) }
+            case "zvideo", "zvideos":
+                if normalized.count >= 2, !normalized[1].isEmpty { return .zvideo(normalized[1]) }
             default:
                 break
             }
@@ -80,6 +86,8 @@ enum ZhihuLinkResolver {
     private static func internalRoute(_ url: URL) -> ZhihuRoute? {
         guard let host = url.host else { return nil }
         let value = url.path.split(separator: "/").first.map(String.init) ?? ""
+        // batch14：空 id 不成路由（REVIEW-XIAOBAI Router 空 id 残留）。
+        guard host == "video" || !value.isEmpty else { return nil }
         switch host {
         case "video":
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -89,6 +97,7 @@ enum ZhihuLinkResolver {
         case "people": return .people(value)
         case "answer": return .answer(value)
         case "article": return .article(value)
+        case "zvideo": return .zvideo(value)
         default: return nil
         }
     }

@@ -73,6 +73,56 @@ public struct ZhihuLiveCoreService: ZhihuCoreService {
     public func setFollowingAuthor(profileKey: String, following: Bool) async throws {
         try await ZhihuCoreEngine.shared.setFollowingAuthor(profileKey: profileKey, following: following)
     }
+
+    // batch14 独有功能（协议注释见 ZhihuCoreService）。
+    public func localHistory() async -> [ZhihuLocalHistoryEntry] {
+        await ZhihuCoreEngine.shared.localHistory()
+    }
+    public func removeLocalHistory(id: String) async {
+        await ZhihuCoreEngine.shared.removeLocalHistory(id: id)
+    }
+    public func clearLocalHistory() async {
+        await ZhihuCoreEngine.shared.clearLocalHistory()
+    }
+    public func onlineHistory(cursor: String?) async throws -> ZhihuPage<ZhihuOnlineHistoryEntry> {
+        try await ZhihuCoreEngine.shared.onlineHistory(cursor: cursor)
+    }
+    public func deleteOnlineHistory(contentToken: String, contentType: String) async throws {
+        try await ZhihuCoreEngine.shared.deleteOnlineHistory(
+            contentToken: contentToken, contentType: contentType)
+    }
+    public func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo> {
+        try await ZhihuCoreEngine.shared.collections(profileKey: profileKey, cursor: cursor)
+    }
+    public func collectionItems(collectionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> {
+        try await ZhihuCoreEngine.shared.collectionItems(collectionID: collectionID, cursor: cursor)
+    }
+    public func videoPlaybackURL(videoID: String, contentID: String, contentType: String) async throws -> URL {
+        try await ZhihuCoreEngine.shared.videoPlaybackURL(
+            videoID: videoID, contentID: contentID, contentType: contentType)
+    }
+    public func setFollowingQuestion(questionID: String, following: Bool) async throws {
+        try await ZhihuCoreEngine.shared.setFollowingQuestion(
+            questionID: questionID, following: following)
+    }
+    public func questionAnswers(questionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> {
+        try await ZhihuCoreEngine.shared.questionAnswers(questionID: questionID, cursor: cursor)
+    }
+    public func blocklist() async -> ZhihuBlocklist {
+        await ZhihuCoreEngine.shared.blocklist()
+    }
+    public func addBlockedKeyword(_ keyword: String) async throws {
+        try await ZhihuCoreEngine.shared.addBlockedKeyword(keyword)
+    }
+    public func removeBlockedKeyword(_ keyword: String) async {
+        await ZhihuCoreEngine.shared.removeBlockedKeyword(keyword)
+    }
+    public func blockAuthor(id: String, name: String) async throws {
+        try await ZhihuCoreEngine.shared.blockAuthor(id: id, name: name)
+    }
+    public func unblockAuthor(id: String) async {
+        await ZhihuCoreEngine.shared.unblockAuthor(id: id)
+    }
 }
 
 @MainActor
@@ -337,7 +387,9 @@ final class ZhihuCoreEngine {
                     imageURLs: Self.imageURLs(fromHTML: detail.html, cover: detail.titleImage),
                     voteupCount: detail.voteupCount, commentCount: detail.commentCount)
                 result.bodyText = Self.bodyText(fromHTML: detail.html)
-                result.blocks = Self.bodyBlocks(fromHTML: detail.html, cover: detail.titleImage)
+                result.blocks = Self.bodyBlocks(fromHTML: detail.html, cover: detail.titleImage,
+                    contentID: detail.id, contentType: kind.rawValue)
+                result.summary.questionID = detail.questionID
                 result.voteState = detail.voteState == .up ? 1 : (detail.voteState == .down ? -1 : 0)
                 result.isLoggedIn = ZhihuAccountStore.shared.isLoggedIn
                 result.isFavorited = detail.isFavorited == true
@@ -355,22 +407,28 @@ final class ZhihuCoreEngine {
                     imageURLs: Self.imageURLs(fromHTML: pin.html, cover: nil),
                     voteupCount: pin.likeCount, commentCount: pin.commentCount)
                 result.bodyText = Self.bodyText(fromHTML: pin.html)
-                result.blocks = Self.bodyBlocks(fromHTML: pin.html, cover: nil)
+                result.blocks = Self.bodyBlocks(fromHTML: pin.html, cover: nil,
+                    contentID: pin.id, contentType: "pin")
                 result.isLoggedIn = ZhihuAccountStore.shared.isLoggedIn
                 return result
             case .question:
                 let question = try await ZhihuAPI.question(rawID)
                 var related: [ZhihuItemSummary] = []
+                var relatedNext: String? = nil
                 if let json = try? await ZhihuClient.shared.json(
                     .get, ZhihuAPI.questionFeedsURL(rawID, order: "default"),
                     include: ZhihuAPI.feedInclude) {
                     let answers = ZhihuContentFilter.apply(
                         ZhihuFeedParser.items(from: json["data"].array),
-                        options: .init(quality: false))
+                        options: .init(quality: false, keywords: false))
                     for item in answers where item.filterReason == nil {
                         itemsByID[item.id] = item
                         related.append(Self.summary(from: item))
                     }
+                    // batch14 连续阅读续拉游标（旧 QuestionView 同口径
+                    // 不过滤屏蔽词、只过滤屏蔽用户/盐选）。
+                    let isEnd = json["paging"]["is_end"].boolValue
+                    relatedNext = isEnd ? nil : json["paging"]["next"].nonEmptyString
                 }
                 var result = ZhihuDetailSummary()
                 result.summary = Self.summary(
@@ -382,9 +440,52 @@ final class ZhihuCoreEngine {
                     answerCount: question.answerCount, followerCount: question.followerCount,
                     topics: question.topics)
                 result.bodyText = Self.bodyText(fromHTML: question.detailHTML)
-                result.blocks = Self.bodyBlocks(fromHTML: question.detailHTML, cover: nil)
+                result.blocks = Self.bodyBlocks(fromHTML: question.detailHTML, cover: nil,
+                    contentID: rawID, contentType: "question")
                 result.isLoggedIn = ZhihuAccountStore.shared.isLoggedIn
                 result.related = related
+                result.relatedNextCursor = relatedNext
+                result.questionID = rawID
+                result.summary.questionID = rawID
+                // batch14 问题关注态真值（旧 QuestionView header 同源
+                // relationship.is_following），未登录时为 false 仅作
+                // 展示，关注动作仍在 setFollowingQuestion 验登录抛错。
+                result.isFollowingQuestion = question.isFollowing
+                ZhihuReadingHistory.shared.record(
+                    kind: .question, contentID: rawID, title: question.title,
+                    excerpt: Self.bodyText(fromHTML: question.detailHTML),
+                    authorName: question.author?.name,
+                    avatarURL: question.author?.avatarURL)
+                return result
+            case .zvideo:
+                // batch14 zvideo 不再是死条目：旧仓无 zvideo 详情
+                // 接口（route 降级网页），本批以 feed 缓存摘要 +
+                // play_info 播放块承接；无缓存（历史/直达）时标题
+                // 如实占位，播放解析失败由 UI 报错并给网页兜底，
+                // 不编造详情字段。content_type 取 "zvideo" 未经
+                // 真机验证（NOTES 登记），失败即抛错不假成功。
+                let cached = itemsByID[id]
+                var result = ZhihuDetailSummary()
+                if let cached {
+                    result.summary = Self.summary(from: cached)
+                } else {
+                    result.summary = Self.summary(
+                        id: id, kindLabel: kind.label, title: "知乎视频",
+                        excerpt: "", author: nil, createdTime: 0,
+                        imageURLs: [], voteupCount: 0, commentCount: 0)
+                }
+                result.summary.videoID = rawID
+                result.bodyText = result.summary.excerpt
+                result.blocks = [ZhihuBodyBlock(
+                    videoID: rawID, contentID: rawID, contentType: "zvideo",
+                    coverURL: result.summary.imageURLs.first)]
+                result.isLoggedIn = ZhihuAccountStore.shared.isLoggedIn
+                ZhihuReadingHistory.shared.record(
+                    kind: .zvideo, contentID: rawID,
+                    title: result.summary.title.isEmpty ? "知乎视频" : result.summary.title,
+                    excerpt: result.summary.excerpt,
+                    authorName: result.summary.author.name.isEmpty ? nil : result.summary.author.name,
+                    avatarURL: result.summary.author.avatarURL)
                 return result
             default:
                 throw ZhihuError.unsupported("暂不支持打开该知乎内容")
@@ -514,10 +615,241 @@ final class ZhihuCoreEngine {
         }
     }
 
+
+    // MARK: batch14 独有功能
+
+    func localHistory() -> [ZhihuLocalHistoryEntry] {
+        ZhihuReadingHistory.shared.entries.map {
+            ZhihuLocalHistoryEntry(
+                id: $0.id, kindLabel: $0.contentKind.label,
+                title: $0.title, excerpt: $0.excerpt,
+                authorName: $0.authorName, avatarURL: $0.avatarURL,
+                readAt: $0.readAt)
+        }
+    }
+
+    func removeLocalHistory(id: String) {
+        ZhihuReadingHistory.shared.remove(id: id)
+    }
+
+    func clearLocalHistory() {
+        ZhihuReadingHistory.shared.clear()
+    }
+
+    /// 分页游标只接受知乎域 URL（paging.next 为服务端下发，
+    /// 站外游标拒绝跟随，防凭据外带；Client 亦有同口径兜底）。
+    private func validatedCursor(_ cursor: String?) throws -> String? {
+        guard let cursor, !cursor.isEmpty else { return nil }
+        guard let url = URL(string: cursor),
+              ZhihuClient.isZhihuHost(url.host) else {
+            throw ZhihuError.unsupported("分页地址无效")
+        }
+        return cursor
+    }
+
+    private func paged<T: Sendable>(
+        initialURL: String, cursor: String?, include: String? = nil,
+        parse: ([ZhihuJSONValue]) -> [T]
+    ) async throws -> ZhihuPage<T> {
+        let url = try validatedCursor(cursor) ?? initialURL
+        do {
+            let json = try await ZhihuClient.shared.json(.get, url, include: include)
+            let items = parse(json["data"].array)
+            let next = json["paging"]["next"].nonEmptyString
+            let isEnd = json["paging"]["is_end"].bool ?? (next == nil)
+            return ZhihuPage(
+                items: items,
+                nextCursor: isEnd ? nil : next,
+                hasMore: !isEnd && next != nil)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+
+    func onlineHistory(cursor: String?) async throws -> ZhihuPage<ZhihuOnlineHistoryEntry> {
+        await primeIfNeeded()
+        // 账号功能：未登录如实抛错（旧 HistoryView 只显示提示
+        // 文案、接口层无校验；统一层需要可区分的错误态）。
+        guard ZhihuAccountStore.shared.isLoggedIn else {
+            throw ZhihuError.notLoggedIn
+        }
+        return try await paged(
+            initialURL: ZhihuAPI.onlineHistoryURL, cursor: cursor
+        ) { data in
+            data.compactMap(ZhihuOnlineHistoryRecord.init(json:)).map {
+                ZhihuOnlineHistoryEntry(
+                    contentToken: $0.contentToken, contentType: $0.contentType,
+                    title: $0.title, summary: $0.summary,
+                    authorName: $0.authorName, detailText: $0.detail,
+                    webURL: $0.url,
+                    readAt: $0.readTime > 0
+                        ? Date(timeIntervalSince1970: TimeInterval($0.readTime)) : nil)
+            }
+        }
+    }
+
+    func deleteOnlineHistory(contentToken: String, contentType: String) async throws {
+        await primeIfNeeded()
+        guard ZhihuAccountStore.shared.isLoggedIn else {
+            throw ZhihuError.notLoggedIn
+        }
+        guard !contentToken.isEmpty, !contentType.isEmpty else {
+            throw ZhihuError.unsupported("历史记录标识缺失，无法删除")
+        }
+        do {
+            try await ZhihuAPI.deleteOnlineHistory(
+                contentToken: contentToken, contentType: contentType)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+
+    func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo> {
+        await primeIfNeeded()
+        let key: String
+        if let profileKey, !profileKey.isEmpty {
+            key = profileKey
+        } else {
+            // 我的收藏夹是账号功能：未登录/无 url_token 如实抛错，
+            // 不拿空列表冒充「没有收藏夹」。
+            guard ZhihuAccountStore.shared.isLoggedIn,
+                  let token = ZhihuAccountStore.shared.profile?.urlToken,
+                  !token.isEmpty else {
+                throw ZhihuError.notLoggedIn
+            }
+            key = token
+        }
+        return try await paged(
+            initialURL: ZhihuAPI.collectionsURL(profileKey: key), cursor: cursor
+        ) { data in
+            data.compactMap(ZhihuCollectionInfoRecord.init(json:)).map {
+                ZhihuCollectionInfo(
+                    id: $0.id, title: $0.title, description: $0.description,
+                    itemCount: $0.itemCount, followerCount: $0.followerCount,
+                    isPublic: $0.isPublic)
+            }
+        }
+    }
+
+    func collectionItems(collectionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> {
+        await primeIfNeeded()
+        let id = collectionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            throw ZhihuError.unsupported("收藏夹标识缺失")
+        }
+        // 私密夹未登录时服务端报错透传（401→notLoggedIn），
+        // 不预先拦截公开夹的游客浏览（旧 CollectionItemsView 同）。
+        let page = try await paged(
+            initialURL: ZhihuAPI.collectionItemsURL(collectionID: id),
+            cursor: cursor
+        ) { data in ZhihuFeedParser.items(from: data) }
+        var items: [ZhihuItemSummary] = []
+        for item in page.items {
+            itemsByID[item.id] = item
+            items.append(Self.summary(from: item))
+        }
+        return ZhihuPage(items: items, nextCursor: page.nextCursor,
+                         hasMore: page.hasMore)
+    }
+
+    func videoPlaybackURL(videoID: String, contentID: String, contentType: String) async throws -> URL {
+        await primeIfNeeded()
+        let vid = videoID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !vid.isEmpty else {
+            throw ZhihuError.unsupported("视频标识缺失，无法播放")
+        }
+        do {
+            return try await ZhihuAPI.videoPlaybackURL(
+                videoID: vid,
+                contentID: contentID.isEmpty ? "0" : contentID,
+                contentType: contentType.isEmpty ? "answer" : contentType)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+
+    func setFollowingQuestion(questionID: String, following: Bool) async throws {
+        await primeIfNeeded()
+        guard ZhihuAccountStore.shared.isLoggedIn else {
+            throw ZhihuError.notLoggedIn
+        }
+        let id = questionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            throw ZhihuError.unsupported("问题标识缺失")
+        }
+        do {
+            try await ZhihuAPI.followQuestion(id, follow: following)
+        } catch {
+            throw Self.mapError(error)
+        }
+    }
+
+    func questionAnswers(questionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> {
+        await primeIfNeeded()
+        let id = questionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            throw ZhihuError.unsupported("问题标识缺失")
+        }
+        // 连续阅读口径同旧 AnswerNavigator/QuestionView：默认排序，
+        // 过滤屏蔽用户与盐选，不做质量/屏蔽词过滤。
+        let page = try await paged(
+            initialURL: ZhihuAPI.questionFeedsURL(id, order: "default"),
+            cursor: cursor, include: ZhihuAPI.feedInclude
+        ) { data in
+            ZhihuContentFilter.apply(
+                ZhihuFeedParser.items(from: data),
+                options: .init(quality: false, keywords: false))
+                .filter { $0.filterReason == nil && $0.target.kind == .answer }
+        }
+        var items: [ZhihuItemSummary] = []
+        for item in page.items {
+            itemsByID[item.id] = item
+            items.append(Self.summary(from: item))
+        }
+        return ZhihuPage(items: items, nextCursor: page.nextCursor,
+                         hasMore: page.hasMore)
+    }
+
+    func blocklist() -> ZhihuBlocklist {
+        let settings = ZhihuAppSettings.shared
+        var list = ZhihuBlocklist()
+        list.keywords = settings.blockedKeywords
+        list.users = settings.blockedUsers.map {
+            ZhihuBlockedUserSummary(id: $0.id, name: $0.name)
+        }
+        return list
+    }
+
+    func addBlockedKeyword(_ keyword: String) throws {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 空词会让过滤恒真（VERIFY O4），入口直接拒绝不落盘。
+        guard !trimmed.isEmpty else {
+            throw ZhihuError.unsupported("屏蔽词不能为空")
+        }
+        ZhihuAppSettings.shared.addKeyword(trimmed)
+    }
+
+    func removeBlockedKeyword(_ keyword: String) {
+        ZhihuAppSettings.shared.removeKeyword(keyword)
+    }
+
+    func blockAuthor(id: String, name: String) throws {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "0" else {
+            throw ZhihuError.unsupported("该作者没有可屏蔽的标识（匿名或缺少标识）")
+        }
+        ZhihuAppSettings.shared.blockUser(
+            id: trimmed, name: name.isEmpty ? trimmed : name)
+    }
+
+    func unblockAuthor(id: String) {
+        ZhihuAppSettings.shared.unblockUser(id: id)
+    }
+
     // MARK: 映射
 
     static func summary(from item: ZhihuFeedItem) -> ZhihuItemSummary {
-        summary(
+        var result = summary(
             id: item.id, kindLabel: item.target.kind.label,
             title: item.target.title, excerpt: item.target.excerpt,
             author: item.target.author,
@@ -528,6 +860,10 @@ final class ZhihuCoreEngine {
             answerCount: item.target.answerCount,
             followerCount: item.target.followerCount,
             actionText: item.actionText, metricText: item.metricText)
+        // batch14：连续阅读/关注问题与视频播放的标识随摘要带出。
+        result.questionID = item.target.questionID
+        if item.target.kind == .zvideo { result.videoID = item.target.id }
+        return result
     }
 
     static func summary(
@@ -657,9 +993,18 @@ final class ZhihuCoreEngine {
         return urls
     }
 
-    static func bodyBlocks(fromHTML html: String, cover: URL?) -> [ZhihuBodyBlock] {
+    /// batch14：正文块新增视频。旧正文模板把视频做成
+    /// video-box 锚点（zhihu.com/video/<id>，旧 ContentViews
+    /// 正则改写为 zhihupp://video/…），想法正文已是内部链接；
+    /// 两种形态与直接 <video src> 都在此拆成视频块，播放走
+    /// videoPlaybackURL 解析，不再把视频封面当图片展示。
+    static func bodyBlocks(
+        fromHTML html: String, cover: URL?,
+        contentID: String = "0", contentType: String = "answer"
+    ) -> [ZhihuBodyBlock] {
         var blocks: [ZhihuBodyBlock] = []
         var seenImages: Set<String> = []
+        var seenVideos: Set<String> = []
         func appendText(_ segment: String) {
             for paragraph in bodyText(fromHTML: segment).components(separatedBy: "\n") {
                 let trimmed = paragraph.trimmingCharacters(in: .whitespaces)
@@ -672,10 +1017,17 @@ final class ZhihuCoreEngine {
             guard seenImages.insert(url.absoluteString).inserted else { return }
             blocks.append(ZhihuBodyBlock(imageURL: url, width: width, height: height))
         }
+        func appendVideo(_ block: ZhihuBodyBlock) {
+            let key = block.directVideoURL?.absoluteString
+                ?? "\(block.videoID ?? "")|\(block.contentID ?? "")|\(block.contentType ?? "")"
+            guard seenVideos.insert(key).inserted else { return }
+            if let cover = block.imageURL { seenImages.insert(cover.absoluteString) }
+            blocks.append(block)
+        }
         if let cover, !html.contains(cover.absoluteString) {
             appendImage(url: cover, width: nil, height: nil)
         }
-        let pattern = "<img\\b[^>]*>"
+        let pattern = "(?s)<a\\b[^>]*href=\"[^\"]*(?:zhihupp://video/|zhihu\\.com/video/)[^\"]*\"[^>]*>.*?</a>|<video\\b[^>]*>|<img\\b[^>]*>"
         guard let regex = try? NSRegularExpression(
             pattern: pattern, options: .caseInsensitive)
         else {
@@ -683,29 +1035,67 @@ final class ZhihuCoreEngine {
             return blocks
         }
         var cursor = html.startIndex
-        var imageCount = 0
+        var mediaCount = 0
         for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard let range = Range(match.range, in: html) else { continue }
             appendText(String(html[cursor..<range.lowerBound]))
             cursor = range.upperBound
             let tag = String(html[range])
-            guard let raw = attribute("data-original", in: tag)
-                ?? attribute("data-actualsrc", in: tag)
-                ?? attribute("src", in: tag),
-                let url = URL(string: ZhihuHTML.decodeEntities(raw)),
-                url.scheme == "http" || url.scheme == "https"
-            else { continue }
-            appendImage(
-                url: url,
-                width: attribute("data-rawwidth", in: tag).flatMap(Int.init)
-                    ?? attribute("width", in: tag).flatMap(Int.init),
-                height: attribute("data-rawheight", in: tag).flatMap(Int.init)
-                    ?? attribute("height", in: tag).flatMap(Int.init))
-            imageCount += 1
-            if imageCount >= 99 { break }
+            let lower = tag.lowercased()
+            if lower.hasPrefix("<a") {
+                guard let href = attribute("href", in: tag) else { continue }
+                let decoded = ZhihuHTML.decodeEntities(href)
+                let coverURL = attribute("src", in: tag)
+                    .flatMap { URL(string: ZhihuHTML.decodeEntities($0)) }
+                if decoded.hasPrefix("zhihupp://video/"),
+                   let url = URL(string: decoded),
+                   let route = ZhihuLinkResolver.route(for: url),
+                   case .video(let target) = route, !target.videoID.isEmpty {
+                    appendVideo(ZhihuBodyBlock(
+                        videoID: target.videoID, contentID: target.contentID,
+                        contentType: target.contentType, coverURL: coverURL))
+                } else if let videoID = Self.videoID(inZhihuVideoURL: decoded) {
+                    appendVideo(ZhihuBodyBlock(
+                        videoID: videoID, contentID: contentID,
+                        contentType: contentType, coverURL: coverURL))
+                }
+            } else if lower.hasPrefix("<video") {
+                if let raw = attribute("src", in: tag),
+                   let url = URL(string: ZhihuHTML.decodeEntities(raw)),
+                   url.scheme == "http" || url.scheme == "https" {
+                    let poster = attribute("poster", in: tag)
+                        .flatMap { URL(string: ZhihuHTML.decodeEntities($0)) }
+                    appendVideo(ZhihuBodyBlock(directVideoURL: url, coverURL: poster))
+                }
+            } else {
+                guard let raw = attribute("data-original", in: tag)
+                    ?? attribute("data-actualsrc", in: tag)
+                    ?? attribute("src", in: tag),
+                    let url = URL(string: ZhihuHTML.decodeEntities(raw)),
+                    url.scheme == "http" || url.scheme == "https"
+                else { continue }
+                appendImage(
+                    url: url,
+                    width: attribute("data-rawwidth", in: tag).flatMap(Int.init)
+                        ?? attribute("width", in: tag).flatMap(Int.init),
+                    height: attribute("data-rawheight", in: tag).flatMap(Int.init)
+                        ?? attribute("height", in: tag).flatMap(Int.init))
+            }
+            mediaCount += 1
+            if mediaCount >= 99 { break }
         }
         appendText(String(html[cursor...]))
         return blocks
+    }
+
+    private static func videoID(inZhihuVideoURL url: String) -> String? {
+        guard let regex = try? NSRegularExpression(
+            pattern: "zhihu\\.com/video/(\\d+)", options: .caseInsensitive),
+            let match = regex.firstMatch(
+                in: url, range: NSRange(url.startIndex..., in: url)),
+            let range = Range(match.range(at: 1), in: url)
+        else { return nil }
+        return String(url[range])
     }
 
     private static func attribute(_ name: String, in tag: String) -> String? {

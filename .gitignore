@@ -12,7 +12,7 @@ DerivedData/
 .swiftpm/
 
 # 不入仓的二进制资产（scripts/fetch-assets.sh 拉取）
-Modules/Zhihu/ZhihuPlusPlus/Resources/Emojis/*.png
+Modules/Zhihu/Resources/Emojis/*.png
 
 # macOS / 编辑器
 .DS_Store

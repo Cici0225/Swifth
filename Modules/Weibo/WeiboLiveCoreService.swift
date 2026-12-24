@@ -678,6 +678,34 @@ public struct LiveWeiboCoreService: WeiboCoreService {
         }
     }
 
+    // batch16-c：话题统计接线——复用 statuses/search 的
+    // topicHeads（此前 SearchResults.topic 被 searchPage 丢弃）。
+    // 需登录会话，与 searchPage 同门槛；查不到返回 nil 隐藏统计。
+    public func topicSummary(name: String) async throws -> WeiboTopicSummary? {
+        let trimmed = name.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let api = try await MainActor.run { () throws -> WeiboAPI in
+                let graph = WeiboCoreGraph.shared
+                guard graph.session.state.uid != nil else {
+                    throw WeiboCoreError.api("登录后可看话题统计")
+                }
+                return graph.api
+            }
+            let results = try await api.searchStatuses("#\(trimmed)#", page: 1)
+            guard let topic = results.topic else { return nil }
+            var summary = WeiboTopicSummary()
+            summary.name = topic.name
+            summary.summary = topic.summary
+            summary.imageURL = topic.imageURL.flatMap(URL.init(string:))
+            summary.reads = topic.reads
+            summary.mentions = topic.mentions
+            return summary
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
     public func hotSearchItems() async throws -> [WeiboHotItem] {
         do {
             let api = await MainActor.run { WeiboCoreGraph.shared.api }
@@ -715,10 +743,10 @@ public struct LiveWeiboCoreService: WeiboCoreService {
                 } else {
                     isNetworkFailure = error is URLError
                 }
-                let cachedStatus: Status? = await MainActor.run {
-                    WeiboCoreGraph.shared.cachedStatus(id, owner: resolvedOwner)
-                }
-                guard isNetworkFailure, let cached = cachedStatus
+                guard isNetworkFailure,
+                      let cached = await MainActor.run({
+                          WeiboCoreGraph.shared.cachedStatus(id, owner: resolvedOwner)
+                      })
                 else { throw error }
                 var summary = WeiboProjection.post(cached, owner: resolvedOwner)
                 summary.cacheNote = "网络失败，显示缓存内容"
@@ -1040,8 +1068,7 @@ public struct LiveXCoreService: XCoreService {
     private func runX<T: Sendable>(
         owner: String = "",
         _ action: @Sendable (
-            SocialAccount, XWebAPI,
-            @escaping @Sendable (Cookies) async -> Void
+            SocialAccount, XWebAPI, @Sendable (Cookies) async -> Void
         ) async throws -> T
     ) async throws -> T {
         let (account, api, onCookies) = try await MainActor.run {

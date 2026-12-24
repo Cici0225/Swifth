@@ -17,6 +17,12 @@ import SwiftUI
 // 因此最接近「同尺寸」的原生方案就是四项全部交给系统同一套规格绘制，
 // 不单方面放大前三项，避免与搜索钮反而拉开差距。
 
+// batch16-a 反馈1：底栏不收缩不在本文件——.onScrollDown 已正确
+// 挂在 TabView 上。根因是各 tab 主滚动容器识别（首页/搜索横向
+// paging ScrollView 抢占、滚动容器 ignoresSafeArea 脱离安全区），
+// 已在 HomePage/UnifiedFeed/ShellTopBar 结构修复：每 tab 一个
+// 纵向主滚动容器、底部延伸到浮动底栏下。仍用原生 minimize，
+// 不自绘模拟；内容过短不可滚的 tab（如占位页）系统本就不收缩。
 struct ShellRootView: View {
     var body: some View {
         TabView {

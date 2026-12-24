@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- ZhihuModule（按实际 API 如实填；
+         与上游 ZhihuPlusPlus/PrivacyInfo.xcprivacy 结论一致）：
+         UserDefaults.standard 存知乎设置/账号资料缓存
+         （ZhihuAppSettings、ZhihuAccountStore），无 App Group。
+         阅读历史走 ApplicationSupport 文件，不读文件时间戳。
+         无跟踪，开发者不收集数据。未用：文件时间戳、系统启动
+         时间、磁盘空间、活跃键盘——不声明。Cookie 存 Keychain
+         （ZhihuKeychain），不是 required-reason API。 -->
+    <key>NSPrivacyTracking</key>
+    <false/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

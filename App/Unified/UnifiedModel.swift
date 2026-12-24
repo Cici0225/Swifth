@@ -96,6 +96,14 @@ struct UnifiedMedia: Hashable, Sendable, Identifiable, Codable {
     var height: Int? = nil
     var isSensitive: Bool = false
     var durationSeconds: Int? = nil
+    // batch16-b（反馈8 视频）：播放解析键，格式同
+    // UnifiedBodyBlock.videoRef（"direct|<mp4/m3u8 URL>" 或
+    // "zhihu|<videoID>|<contentID>|<contentType>"）。
+    // kind=.video 时 url 语义不一（微博/X 为 mp4 直链、
+    // 知乎为封面图），统一层只认 videoRef 播放，url/thumbnail
+    // 只作封面；videoRef=nil 表示无可播地址，UI 如实报错
+    // 不拿封面冒充视频。旧 Codable 数据缺字段解码为 nil。
+    var videoRef: String? = nil
     var id: String { url.absoluteString }
     var aspectRatio: Double? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -105,10 +113,15 @@ struct UnifiedMedia: Hashable, Sendable, Identifiable, Codable {
 }
 
 struct UnifiedBodyBlock: Hashable, Sendable, Codable {
-    enum Kind: String, Hashable, Sendable, Codable { case text, image }
+    // batch14：video 正文块（知乎独有先行，media 为封面，
+    // videoRef 为平台播放解析键，格式由 Provider 定义：
+    // "zhihu|<videoID>|<contentID>|<contentType>" 或
+    // "direct|<mp4 URL>"；统一层只透传不解析平台语义）。
+    enum Kind: String, Hashable, Sendable, Codable { case text, image, video }
     var kind: Kind
     var text: String? = nil
     var media: UnifiedMedia? = nil
+    var videoRef: String? = nil
 }
 
 struct UnifiedCounts: Hashable, Sendable, Codable {
@@ -128,12 +141,45 @@ struct UnifiedViewerState: Hashable, Sendable, Codable {
     var vote: Int = 0
     var isFollowingAuthor: Bool = false
     var isCollected: Bool = false
+    // batch14：问题关注态（知乎；nil=未知，不假装未关注）。
+    var isFollowingQuestion: Bool? = nil
+}
+
+/// batch16-b（反馈7 热评）：卡片下方热评第一条。
+/// 数据无则 nil、卡片不占位，禁止编造。当前四平台 feed
+/// summary 均无热评字段（已核 Weibo/X/Zhihu/Tieba summary），
+/// 仅详情评论加载后可由热评第一条回填（见详情页），
+/// feed 侧待 Core summary 带出后再映射。
+struct UnifiedHotComment: Hashable, Sendable, Codable {
+    var authorName: String
+    var text: String
+    var likeCount: Int? = nil
 }
 
 struct UnifiedSourceRef: Hashable, Sendable, Codable {
     var name: String
     var rawID: String? = nil
     var avatarURL: URL? = nil
+}
+
+/// batch16-c 详情正文下话题卡数据：四平台同一形状，
+/// 统计缺失一律 nil 隐藏、绝不填 0；无主题帖 topics 为空不占位。
+/// 微博 name=话题名 reads/discussions 后补接线；X name=#标签
+/// subtitle=其余标签（只显不可点）；知乎 name=问题标题
+/// answers/followers；贴吧 name=吧名 rawID=forumID（进吧），
+/// members/posts 暂无帖内数据、nil 隐藏。
+struct UnifiedTopicRef: Hashable, Sendable, Codable, Identifiable {
+    var name: String
+    var rawID: String? = nil
+    var subtitle: String? = nil
+    var avatarURL: URL? = nil
+    var reads: Int64? = nil
+    var discussions: Int64? = nil
+    var answers: Int? = nil
+    var followers: Int? = nil
+    var members: Int? = nil
+    var posts: Int? = nil
+    var id: String { rawID ?? name }
 }
 
 struct UnifiedRepostContext: Hashable, Sendable, Codable {
@@ -174,6 +220,16 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
     var actionText: String? = nil
     var seq: Int = 0
     var pushID: String? = nil
+    // batch14：知乎回答所属问题（连续阅读/关注问题）与
+    // 独立视频播放解析键（同 UnifiedBodyBlock.videoRef 格式）。
+    var questionID: String? = nil
+    var videoRef: String? = nil
+    // batch16-b（反馈7）：热评第一条，nil 不占位。
+    var hotComment: UnifiedHotComment? = nil
+    // batch16-c：详情顶栏下行杂项（时间后拼设备/IP/地区/来源，
+    // 无则 nil 只显时间）与话题卡（空=不显示不占位）。
+    var metaText: String? = nil
+    var topics: [UnifiedTopicRef] = []
     var isSensitive: Bool { media.contains(where: \.isSensitive) }
 
     func freshPushCopy() -> UnifiedPost {
@@ -192,6 +248,23 @@ struct UnifiedComment: Identifiable, Hashable, Sendable, Codable {
     var viewerState = UnifiedViewerState()
     var replies: [UnifiedComment] = []
     var floorLabel: String? = nil
+    // batch16-c：回复对象名（知乎 replyToName 等，有则显
+    // 「回复 @x」）；回复数走 counts.comments，缺失隐藏。
+    var replyToName: String? = nil
+}
+
+extension UnifiedHotComment {
+    /// 由已加载的热评第一条构造（详情评论 hot 排序第一条）；
+    /// 空文本/空用户名返回 nil，不编造。
+    init?(comment: UnifiedComment) {
+        let text = comment.body.plainText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = comment.author.name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !name.isEmpty else { return nil }
+        self.init(authorName: name, text: text,
+                  likeCount: comment.counts.likes)
+    }
 }
 
 /// 账号宿主快照（账号类唯一落点的数据侧；登录态各平台独立存储）。

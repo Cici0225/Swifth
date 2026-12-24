@@ -139,4 +139,61 @@ enum ZhihuAPI {
         _ = try await client.json(like ? .post : .delete, "https://www.zhihu.com/api/v4/comments/\(seg(id))/like")
     }
     // postComment 不迁：发评论/回复属发布（评论只读+点赞）。日报 dailyStories 不迁：不在 batch3 接口面。
+
+    // MARK: batch14 独有功能（旧仓原文逐个核对后迁入）
+
+    /// 在线浏览历史列表（旧 ReadingHistory.OnlineHistoryEntry.listURL，
+    /// 同 Android OnlineHistoryViewModel）。账号接口，调用方先验登录。
+    static let onlineHistoryURL =
+        "https://api.zhihu.com/unify-consumption/read_history?offset=0&limit=20"
+
+    /// 删除一条在线历史（旧 OnlineHistoryEntry.delete 原样；
+    /// 用户点击触发的单发写操作，不做批量/清空自动化）。
+    static func deleteOnlineHistory(contentToken: String, contentType: String) async throws {
+        _ = try await client.json(
+            .post,
+            "https://api.zhihu.com/read_history/batch_del",
+            json: ["pairs": [["content_token": contentToken,
+                               "content_type": contentType]],
+                   "clear": false])
+    }
+
+    /// 某人的收藏夹列表（旧 PeopleViews.CollectionsView；
+    /// token/id 一律 seg 编码，旧写法直拼已修）。
+    static func collectionsURL(profileKey: String) -> String {
+        "https://www.zhihu.com/api/v4/people/\(seg(profileKey))/collections?limit=20"
+    }
+
+    /// 收藏夹内内容（旧 PeopleViews.CollectionItemsView）。
+    static func collectionItemsURL(collectionID: String) -> String {
+        "https://www.zhihu.com/api/v4/collections/\(seg(collectionID))/items?offset=0&limit=20"
+    }
+
+    /// 视频播放地址解析（旧 Components/VideoPlayback
+    /// highestQualityURL 原样：play_info + 最高码率 mp4）。
+    /// 修：videoID 进 query 前 percentEncode（旧直拼）；
+    /// 结果只接受 http/https，解析不到抛错不假成功。
+    static func videoPlaybackURL(
+        videoID: String, contentID: String, contentType: String
+    ) async throws -> URL {
+        let json = try await client.json(
+            .post,
+            "https://www.zhihu.com/api/v4/video/play_info?r=\(ZhihuClient.percentEncode(videoID))",
+            json: [
+                "content_id": contentID,
+                "content_type_str": contentType,
+                "video_id": videoID,
+                "scene_code": "answer_detail_web",
+                "is_only_video": true,
+            ],
+            headers: ["x-app-za": "OS=webplayer", "x-referer": ""])
+        let best = json["video_play"]["playlist"]["mp4"].array
+            .max { $0["bitrate"].intValue < $1["bitrate"].intValue }
+        guard let string = best?["url"].array.first?.nonEmptyString,
+              let url = URL(string: string),
+              url.scheme == "https" || url.scheme == "http" else {
+            throw ZhihuHTTPError(message: "没有找到可播放的视频地址")
+        }
+        return url
+    }
 }

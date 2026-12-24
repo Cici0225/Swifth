@@ -106,4 +106,14 @@ final class ZhihuAppSettings {
         guard !trimmed.isEmpty, !blockedKeywords.contains(trimmed) else { return }
         blockedKeywords.append(trimmed)
     }
+
+    // batch14 屏蔽名单编辑出口（旧 BlocklistView 的 onDelete
+    // 直改数组；收进方法供 Core 协议调用，didSet 照常落盘）。
+    func removeKeyword(_ keyword: String) {
+        blockedKeywords.removeAll { $0 == keyword }
+    }
+
+    func unblockUser(id: String) {
+        blockedUsers.removeAll { $0.id == id }
+    }
 }

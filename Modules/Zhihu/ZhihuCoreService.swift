@@ -24,6 +24,31 @@ public protocol ZhihuCoreService: Sendable {
     func favoriteFolders(id: String) async throws -> [ZhihuFavoriteFolder]
     func setFavorite(id: String, folderID: String, add: Bool) async throws
     func setFollowingAuthor(profileKey: String, following: Bool) async throws
+
+    // batch14 独有功能迁入（REVIEW-XIAOBAI 独有段：修好不删）。
+    // 账号要求如实抛错：在线历史/我的收藏夹/关注问题未登录
+    // 抛 notLoggedIn，不返回空列表假成功；本机历史与屏蔽
+    // 名单是本机数据，不要求登录。
+    func localHistory() async -> [ZhihuLocalHistoryEntry]
+    func removeLocalHistory(id: String) async
+    func clearLocalHistory() async
+    func onlineHistory(cursor: String?) async throws -> ZhihuPage<ZhihuOnlineHistoryEntry>
+    func deleteOnlineHistory(contentToken: String, contentType: String) async throws
+    /// profileKey nil = 我的收藏夹（须登录）；非 nil = TA 的
+    /// 公开收藏夹（游客可试，私密/无权限由服务端报错透传）。
+    func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo>
+    func collectionItems(collectionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary>
+    /// 解析可播放 mp4 地址（最高码率）；解析不到抛错，
+    /// 不返回网页地址冒充可播放。
+    func videoPlaybackURL(videoID: String, contentID: String, contentType: String) async throws -> URL
+    func setFollowingQuestion(questionID: String, following: Bool) async throws
+    /// 问题回答列表（连续阅读续拉）；cursor 为 paging.next。
+    func questionAnswers(questionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary>
+    func blocklist() async -> ZhihuBlocklist
+    func addBlockedKeyword(_ keyword: String) async throws
+    func removeBlockedKeyword(_ keyword: String) async
+    func blockAuthor(id: String, name: String) async throws
+    func unblockAuthor(id: String) async
 }
 
 /// 账号宿主：对照 AccountStore（@MainActor @Observable 单例 +
@@ -68,4 +93,20 @@ public struct UnavailableZhihuCoreService: ZhihuCoreService {
     public func favoriteFolders(id: String) async throws -> [ZhihuFavoriteFolder] { throw error }
     public func setFavorite(id: String, folderID: String, add: Bool) async throws { throw error }
     public func setFollowingAuthor(profileKey: String, following: Bool) async throws { throw error }
+    // batch14：占位实现同样如实抛错/空，不假成功。
+    public func localHistory() async -> [ZhihuLocalHistoryEntry] { [] }
+    public func removeLocalHistory(id: String) async {}
+    public func clearLocalHistory() async {}
+    public func onlineHistory(cursor: String?) async throws -> ZhihuPage<ZhihuOnlineHistoryEntry> { throw ZhihuError.notLoggedIn }
+    public func deleteOnlineHistory(contentToken: String, contentType: String) async throws { throw ZhihuError.notLoggedIn }
+    public func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo> { throw error }
+    public func collectionItems(collectionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> { throw error }
+    public func videoPlaybackURL(videoID: String, contentID: String, contentType: String) async throws -> URL { throw error }
+    public func setFollowingQuestion(questionID: String, following: Bool) async throws { throw ZhihuError.notLoggedIn }
+    public func questionAnswers(questionID: String, cursor: String?) async throws -> ZhihuPage<ZhihuItemSummary> { throw error }
+    public func blocklist() async -> ZhihuBlocklist { ZhihuBlocklist() }
+    public func addBlockedKeyword(_ keyword: String) async throws { throw error }
+    public func removeBlockedKeyword(_ keyword: String) async {}
+    public func blockAuthor(id: String, name: String) async throws { throw error }
+    public func unblockAuthor(id: String) async {}
 }

@@ -15,7 +15,13 @@ import TiebaModule
 
 struct TiebaProvider: PlatformContentProvider {
     let platform: UnifiedPlatform = .tieba
-    var service: any TiebaCoreService = UnavailableTiebaCoreService()
+    // batch14 路A：构造注入真实现，UnavailableTiebaCoreService 下线
+    // 删除；测试可注入假实现（须自行提供，仓内不再保留占位实现）。
+    let service: any TiebaCoreService
+
+    init(service: any TiebaCoreService = TiebaLiveCoreService()) {
+        self.service = service
+    }
     /// threadID -> firstPostID（E-03）：统一层 setLiked/setCollected
     /// 只有 postID，主楼 id 在 feed/detail 映射时登记于此。
     var firstPostIDs = TiebaFirstPostIDCache()
@@ -60,9 +66,25 @@ struct TiebaProvider: PlatformContentProvider {
     }
 
     func comments(postID: UnifiedPostID, cursor: String?) async throws -> [UnifiedComment] {
-        guard let threadID = Int64(postID.rawID) else { return [] }
-        let page = try await service.threadPosts(threadID: threadID, cursor: cursor)
-        return page.items.map(Self.unifiedComment)
+        try await commentsPage(
+            postID: postID, routeOwner: "", authorID: "",
+            cursor: cursor).comments
+    }
+
+    /// batch16-b（反馈5）：楼层分页真游标；帖子 ID 无效
+    /// 如实抛错（旧版静默回 [] 冒充无评论）。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?)
+        async throws -> CommentsPage
+    {
+        guard let threadID = Int64(postID.rawID) else {
+            throw UnifiedError.unsupported("帖子 ID 无效")
+        }
+        let page = try await service.threadPosts(
+            threadID: threadID, cursor: cursor)
+        return CommentsPage(
+            comments: page.items.map(Self.unifiedComment),
+            nextCursor: page.hasMore ? page.nextCursor : nil)
     }
 
     func search(query: String) async throws -> FeedPage {
@@ -85,25 +107,35 @@ struct TiebaProvider: PlatformContentProvider {
     }
 
     func setLiked(postID: UnifiedPostID, liked: Bool) async throws {
-        guard let threadID = Int64(postID.rawID) else {
-            throw UnifiedError.unsupported("帖子 ID 无效")
-        }
-        guard let firstPostID = firstPostIDs.firstPostID(for: threadID) else {
-            throw UnifiedError.unsupported("缺少主楼 ID，请先打开帖子详情")
-        }
+        let (threadID, firstPostID) = try await resolveFirstPostID(postID)
         try await service.setThreadLiked(
             threadID: threadID, firstPostID: firstPostID, liked: liked)
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
+        let (threadID, firstPostID) = try await resolveFirstPostID(postID)
+        try await service.setThreadCollected(
+            threadID: threadID, firstPostID: firstPostID, collected: collected)
+    }
+
+    /// batch16-b（反馈5）：卡片点赞/收藏时本实例缓存可能
+    /// 无 firstPostID（feed 与卡片动作是不同 Provider 实例），
+    /// 缺失时先拉一次详情在本实例登记再写，不直接报错
+    /// 让用户「先打开详情」；仍取不到才如实抛错。
+    private func resolveFirstPostID(_ postID: UnifiedPostID)
+        async throws -> (threadID: Int64, firstPostID: Int64)
+    {
         guard let threadID = Int64(postID.rawID) else {
             throw UnifiedError.unsupported("帖子 ID 无效")
         }
-        guard let firstPostID = firstPostIDs.firstPostID(for: threadID) else {
-            throw UnifiedError.unsupported("缺少主楼 ID，请先打开帖子详情")
+        if let cached = firstPostIDs.firstPostID(for: threadID) {
+            return (threadID, cached)
         }
-        try await service.setThreadCollected(
-            threadID: threadID, firstPostID: firstPostID, collected: collected)
+        _ = try await detail(postID: postID)
+        guard let firstPostID = firstPostIDs.firstPostID(for: threadID) else {
+            throw UnifiedError.unsupported("缺少主楼 ID，无法操作")
+        }
+        return (threadID, firstPostID)
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
@@ -122,7 +154,7 @@ struct TiebaProvider: PlatformContentProvider {
     }
 
     static func unifiedPost(_ thread: TiebaThreadSummary) -> UnifiedPost {
-        UnifiedPost(
+        var post = UnifiedPost(
             id: UnifiedPostID(platform: .tieba, rawID: String(thread.id)),
             routeOwner: "tieba",
             author: unifiedAuthor(thread.author),
@@ -139,6 +171,15 @@ struct TiebaProvider: PlatformContentProvider {
                 UnifiedSourceRef(name: $0, rawID: thread.forumID.map(String.init))
             },
             kindLabel: thread.isPinned ? "置顶" : (thread.isFeatured ? "精华" : nil))
+        // batch16-c：贴吧话题卡=所属吧（点按进吧）；关注/帖子
+        // 统计帖内摘要无此字段（仅 followedForums 有且只限
+        // 已关注吧），members/posts 留 nil 隐藏不填 0。
+        if let forumName = thread.forumName, !forumName.isEmpty {
+            post.topics = [UnifiedTopicRef(
+                name: forumName,
+                rawID: thread.forumID.map(String.init))]
+        }
+        return post
     }
 
     static func unifiedAuthor(_ author: TiebaAuthorSummary) -> UnifiedAuthor {
@@ -158,9 +199,16 @@ struct TiebaProvider: PlatformContentProvider {
             return UnifiedBodyBlock(kind: .image, media: UnifiedMedia(
                 url: url, thumbnailURL: thumbnail, width: width, height: height))
         case .video(let url, let cover, let duration):
-            return UnifiedBodyBlock(kind: .image, media: UnifiedMedia(
-                kind: .video, url: url, thumbnailURL: cover,
-                durationSeconds: duration))
+            // batch16-b（反馈8）：此前标 .image 块，详情把
+            // mp4 当图片加载无限转圈；改 .video 块走统一
+            // 播放器。url 为网页回退（非 mp4/m3u8）时
+            // videoRef=nil，播放器如实报地址不可用。
+            var media = UnifiedMedia(
+                kind: .video, url: cover ?? url, thumbnailURL: cover,
+                durationSeconds: duration)
+            media.videoRef = UnifiedVideoRef.direct(url)
+            return UnifiedBodyBlock(
+                kind: .video, media: media, videoRef: media.videoRef)
         }
     }
 
@@ -170,7 +218,9 @@ struct TiebaProvider: PlatformContentProvider {
             author: unifiedAuthor(post.author),
             body: RichText(parsing: post.plainText),
             createdAt: post.createdAt,
-            counts: UnifiedCounts(likes: post.likeCount),
+            counts: UnifiedCounts(
+                comments: post.subposts.isEmpty ? nil : post.subposts.count,
+                likes: post.likeCount),
             viewerState: UnifiedViewerState(isLiked: post.isLiked),
             replies: post.subposts.map(unifiedComment),
             floorLabel: post.floor.map { "\($0)楼" })

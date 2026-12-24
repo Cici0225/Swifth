@@ -4,8 +4,8 @@ import WeiboModule
 // 微博统一层适配器（批次4）：实现 PlatformContentProvider。
 // 对照 App/WeiboUnifiedPages.swift + UnifiedAdapters WeiboUnifiedAdapter：
 // 推荐/关注双流、热搜+搜索、四类通知、详情转发链、评论楼中楼、
-// 点赞。微博无收藏真接口：收藏走本地并标注（setCollected 如实抛错
-// 待本地收藏夹接入统一层，不编造接口）。无发微博/发评论。
+// 点赞。微博无收藏真接口：收藏走本地（batch16-b 接入
+// UnifiedLocalFavorites 持久化，不编造接口）。无发微博/发评论。
 // 账号顺序微博第一。
 
 struct WeiboProvider: PlatformContentProvider {
@@ -53,10 +53,34 @@ struct WeiboProvider: PlatformContentProvider {
     func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
                   cursor: String?) async throws -> [UnifiedComment]
     {
+        try await commentsPage(
+            postID: postID, routeOwner: routeOwner,
+            authorID: authorID, cursor: cursor).comments
+    }
+
+    /// batch16-b（反馈5）：评论分页真游标（旧 comments 丢弃
+    /// nextCursor，详情无法加载更多）。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?)
+        async throws -> CommentsPage
+    {
         let page = try await service.commentsPage(
             statusID: postID.rawID, authorID: authorID, owner: routeOwner,
             cursor: cursor, hot: true)
-        return page.items.map(Self.unifiedComment)
+        return CommentsPage(
+            comments: page.items.map(Self.unifiedComment),
+            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
+
+    var collectRequiresLogin: Bool { false }
+    var supportsCommentLike: Bool { true }
+
+    /// batch16-c 详情话题卡统计（阅读/讨论），失败返回 nil 隐藏。
+    func topicStats(name: String) async -> UnifiedTopicRef? {
+        guard let s = try? await service.topicSummary(name: name) else { return nil }
+        return UnifiedTopicRef(name: s.name, subtitle: s.summary,
+                               avatarURL: s.imageURL,
+                               reads: s.reads, discussions: s.mentions)
     }
 
     // MARK: batch12 H17 入口（旧协议方法无 UI 入口，现 Provider 层接通，
@@ -128,9 +152,9 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
-        // 微博无收藏真接口：旧仓本地收藏夹持久化并标注「本地收藏」，
-        // 统一层本地收藏接入前如实占位。
-        throw UnifiedError.unsupported("微博收藏为本地收藏，接入中")
+        // batch16-b（反馈5）：微博无收藏真接口，走本地收藏
+        // 持久化（旧仓同口径），不再抛占位错让按钮必失败。
+        UnifiedLocalFavorites.setCollected(postID, collected: collected)
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
@@ -154,7 +178,7 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     static func unifiedPost(_ item: WeiboPostSummary) -> UnifiedPost {
-        UnifiedPost(
+        var post = UnifiedPost(
             id: UnifiedPostID(platform: .weibo, rawID: item.id),
             routeOwner: item.owner,
             author: UnifiedAuthor(
@@ -169,18 +193,42 @@ struct WeiboProvider: PlatformContentProvider {
                                   reposts: item.repostsCount,
                                   likes: item.likesCount),
             viewerState: UnifiedViewerState(
-                isLiked: item.liked, isFollowingAuthor: item.authorFollowing),
+                isLiked: item.liked,
+                isFollowingAuthor: item.authorFollowing,
+                isCollected: UnifiedLocalFavorites.isCollected(
+                    UnifiedPostID(platform: .weibo, rawID: item.id))),
             kindLabel: item.isPinned ? "置顶" : nil,
             // H12 降级缓存标注优先于地区/来源展示。
             actionText: item.cacheNote ?? item.region ?? item.sourceText)
+        // batch16-c：顶栏杂项=地区+来源（设备/IP 微博只给
+        // region/sourceText，无独立 IP 字段）；话题取正文
+        // 首个 #话题#，阅读/讨论详情页异步后补（topicStats）。
+        post.metaText = [item.region, item.sourceText]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        if post.metaText?.isEmpty == true { post.metaText = nil }
+        if let topic = post.body.segments.compactMap({ segment -> String? in
+            if case .topic(let text) = segment { return text }
+            return nil
+        }).first {
+            post.topics = [UnifiedTopicRef(
+                name: topic.trimmingCharacters(in: CharacterSet(charactersIn: "#")))]
+        }
+        return post
     }
 
     static func unifiedMedia(_ m: WeiboMediaSummary) -> UnifiedMedia {
-        UnifiedMedia(
+        var media = UnifiedMedia(
             kind: m.kind == .video ? .video : (m.kind == .livePhoto ? .livePhoto : .image),
             url: m.url, thumbnailURL: m.thumbnailURL,
             width: m.width, height: m.height,
             isSensitive: m.isSensitive, durationSeconds: m.durationSeconds)
+        // batch16-b（反馈8）：视频给 direct 播放键；无 stream
+        // 时 url 回退封面图，direct() 返回 nil 如实不可播。
+        if m.kind == .video {
+            media.videoRef = UnifiedVideoRef.direct(m.url)
+        }
+        return media
     }
 
     static func unifiedComment(_ c: WeiboCommentSummary) -> UnifiedComment {
@@ -190,7 +238,8 @@ struct WeiboProvider: PlatformContentProvider {
                                   avatarURL: c.authorAvatarURL),
             body: RichText(parsing: c.text),
             createdAt: c.createdAt,
-            counts: UnifiedCounts(likes: c.likesCount),
+            counts: UnifiedCounts(comments: c.childCount > 0 ? c.childCount : nil,
+                                  likes: c.likesCount),
             viewerState: UnifiedViewerState(isLiked: c.liked),
             replies: c.children.map { unifiedComment($0.comment) })
     }

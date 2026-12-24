@@ -14,7 +14,7 @@ import SwiftUI
 enum ModuleTopBarMetrics {
     static let horizontalPadding: CGFloat = 16
     static let controlHeight: CGFloat = 44
-    static let circleDiameter: CGFloat = 44
+    static let circleDiameter: CGFloat = 48
     static let spacing: CGFloat = 12
     static let titleRowHeight: CGFloat = 52
     /// 展开大字 / 合并小字字号（两态都放大；合并 32pt 两汉字
@@ -25,9 +25,14 @@ enum ModuleTopBarMetrics {
     static let topPadding: CGFloat = 4
     /// 内容区顶部恒定占位（展开高），四模块一致。
     static let expandedHeight: CGFloat =
-        topPadding + titleRowHeight + rowSpacing + controlHeight + 8
+        topPadding + titleRowHeight + rowSpacing + circleDiameter + 8
     /// 合并态标题占宽（两汉字小字），四模块同值保胶囊等宽。
     static let compactTitleWidth: CGFloat = 68
+    /// 内容区顶部占位 = 展开顶栏高 + 间隙，初始卡不被顶栏遮（反馈4）。
+    static let contentTopMargin: CGFloat = expandedHeight + 8
+    /// 内容区底部占位：浮动底栏高 + 间隙，末卡可滚出底栏上方（反馈4）。
+    /// 底栏收缩后系统 safe area 变小，此恒定值只多留白、不遮挡。
+    static let contentBottomMargin: CGFloat = 88
     static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 }
 
@@ -67,6 +72,11 @@ final class ModuleTopBarState {
     private var tracker = TopBarScrollTracker()
     var compact: Bool { tracker.compact }
 
+    /// 切模式/回顶时复位展开态，避免新流顶部仍是合并顶栏。
+    func reset() {
+        tracker = TopBarScrollTracker()
+    }
+
     func handleScroll(offset: CGFloat) {
         let before = tracker.compact
         tracker.update(offset: offset)
@@ -85,76 +95,74 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = geo.size.width
             let m = ModuleTopBarMetrics.self
-            let expandedCapsuleWidth = width - m.horizontalPadding * 2
-                - m.circleDiameter - m.spacing
-            let compactCapsuleX = m.horizontalPadding
-                + m.compactTitleWidth + m.spacing
-            let compactCapsuleWidth = width - compactCapsuleX
-                - m.horizontalPadding - m.circleDiameter - m.spacing
-            let capsuleY = compact
-                ? m.topPadding
-                : m.topPadding + m.titleRowHeight + m.rowSpacing
-
-            ZStack(alignment: .topLeading) {
-                Color.clear.allowsHitTesting(false)
-
-                // 标题：大字 scale 收缩为小字，左对齐锚点。
-                Text(title)
-                    .font(.system(size: m.expandedTitleFontSize,
-                                  weight: .bold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .scaleEffect(compact
-                                 ? m.compactTitleFontSize
-                                     / m.expandedTitleFontSize : 1,
-                                 anchor: .leading)
-                    .frame(width: 88, height: m.titleRowHeight,
-                           alignment: .leading)
-                    .offset(x: m.horizontalPadding,
-                            y: compact
-                                ? m.topPadding
-                                    - (m.titleRowHeight - m.controlHeight) / 2
-                                : m.topPadding)
-                    .accessibilityAddTraits(.isHeader)
-
-                GlassEffectContainer(spacing: m.spacing) {
-                    capsule()
-                        .frame(width: compact ? compactCapsuleWidth
-                                              : expandedCapsuleWidth,
-                               height: m.controlHeight)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                        .glassEffectID("topBarCapsule", in: glassNamespace)
-                        .offset(x: compact ? compactCapsuleX
-                                           : m.horizontalPadding,
-                                y: capsuleY)
-
-                    circleButton()
-                        .frame(width: m.circleDiameter,
-                               height: m.circleDiameter)
-                        .background(Circle().fill(.ultraThinMaterial))
-                        .clipShape(Circle())
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .contentShape(Circle())
-                        // 批次10：圆钮不参与 glass morph（glassEffectID
-                        // 与 offset 组合真机不显形），独立玻璃圆保底可见。
-                        .offset(x: width - m.horizontalPadding
-                                    - m.circleDiameter,
-                                y: capsuleY)
+            VStack(alignment: .leading, spacing: m.rowSpacing) {
+                if !compact {
+                    Text(title)
+                        .font(.system(size: m.expandedTitleFontSize,
+                                      weight: .bold))
+                        .lineLimit(1)
+                        .frame(height: m.titleRowHeight, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
+                // 显式 HStack 占宽（批次15）：不再靠 GlassEffectContainer
+                // 内 offset 绝对定位。旧写法容器布局宽由子视图推导、
+                // offset 不占宽，真机圆钮被合并/裁剪且不显形。
+                // 现在：[合并标题68?] + 胶囊(maxWidth) + 间距12 + 圆48，
+                // 左右 padding16，四模块公式一致、圆钮恒占宽。
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: m.spacing) {
+                        if compact {
+                            Text(title)
+                                .font(.system(size: m.compactTitleFontSize,
+                                              weight: .bold))
+                                .lineLimit(1)
+                                .frame(width: m.compactTitleWidth,
+                                       height: m.circleDiameter,
+                                       alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        capsule()
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                            .layoutPriority(0)
+                            .frame(height: m.controlHeight)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .glassEffectID("topBarCapsule", in: glassNamespace)
+                        circleButton()
+                            .frame(width: m.circleDiameter,
+                                   height: m.circleDiameter)
+                            .layoutPriority(1)
+                            // 可见性保底：tint 玻璃 + 实色描边 + 阴影，
+                            // 不再 ultraThinMaterial 双层透底衬洗白，
+                            // 不 clipShape 裁玻璃高光/阴影。
+                            .glassEffect(
+                                .regular
+                                    .tint(Color.primary.opacity(0.10))
+                                    .interactive(),
+                                in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(
+                                    Color.primary.opacity(0.22),
+                                    lineWidth: 1)
+                            }
+                            .shadow(color: .black.opacity(0.14),
+                                    radius: 6, y: 2)
+                            .contentShape(Circle())
+                            .zIndex(2)
+                    }
+                }
+                .frame(height: m.circleDiameter)
             }
-            .frame(width: width, height: m.expandedHeight)
+            .padding(.horizontal, m.horizontalPadding)
+            .padding(.top, m.topPadding)
+            .frame(width: geo.size.width,
+                   height: m.expandedHeight,
+                   alignment: .topLeading)
             .background(alignment: .top) {
-                // 状态栏沉浸（批次9）：旧底衬从安全区顶开始，
-                // 状态栏下形成灰色横带硬边。新底衬向上延伸
-                // 覆盖状态栏区（offset -safeTop），mask 顶部
-                // 透明渐入、中段实、底部渐出，内容滚到状态栏
-                // 下时玻璃模糊连续、无横带。配合内容区
-                // scrollEdgeEffectStyle(.soft, for: .top)。
                 let safeTop = geo.safeAreaInsets.top
                 let backdropHeight = compact
-                    ? m.topPadding + m.controlHeight + 10
+                    ? m.topPadding + m.circleDiameter + 10
                     : m.expandedHeight
                 let totalHeight = safeTop + backdropHeight
                 Rectangle()
@@ -195,13 +203,20 @@ extension View {
         @ViewBuilder circleButton: @escaping () -> CircleButton
     ) -> some View {
         self
-            .contentMargins(.top, ModuleTopBarMetrics.expandedHeight,
+            // 顶/底恒定占位（反馈4）：顶=展开顶栏+间隙，初始卡不被遮；
+            // 底=浮动底栏+间隙，末卡不被底栏压。contentMargins 沿
+            // 环境传到页内唯一纵向主滚动容器（List/ScrollView）。
+            .contentMargins(.top, ModuleTopBarMetrics.contentTopMargin,
                             for: .scrollContent)
-            // 顶部滚动边缘系统渐变模糊（iOS 26），与顶栏底衬
-            // 渐变叠加保状态栏沉浸；内容本身 ignoresSafeArea
-            // (.top) 在各页面/统一流内处理，overlay 不忽略
-            // 安全区，顶栏控件不进状态栏区。
+            .contentMargins(.bottom,
+                            ModuleTopBarMetrics.contentBottomMargin,
+                            for: .scrollContent)
+            // 顶/底滚动边缘系统渐变模糊（iOS 26）。内容滚动容器
+            // 不再 ignoresSafeArea(.top)（batch16-a）：主滚动视图
+            // 回到安全区内、底部自然延伸到浮动底栏下，系统才能
+            // 把它认作 tab 的 contentScrollView 驱动底栏收缩。
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .overlay(alignment: .top) {
                 ModuleTopBar(title: title, compact: state.compact,
                              capsule: capsule, circleButton: circleButton)
@@ -318,7 +333,7 @@ struct TopBarCircleIcon: View {
     let systemName: String
     var body: some View {
         Image(systemName: systemName)
-            .font(.body.weight(.semibold))
+            .font(.system(size: 20, weight: .semibold))
             .foregroundStyle(.primary)
             .frame(width: ModuleTopBarMetrics.circleDiameter,
                    height: ModuleTopBarMetrics.circleDiameter)

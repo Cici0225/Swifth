@@ -239,3 +239,14 @@ public enum WeiboError: Error, Sendable {
     case notLoggedIn
     case network(String)
 }
+
+/// batch16-c 微博话题统计（阅读/讨论）：源自 statuses/search 的
+/// topicHeads（Data 层 Topic 此前只在搜索结果里、未出模块）。
+public struct WeiboTopicSummary: Hashable, Sendable {
+    public var name: String = ""
+    public var summary: String? = nil
+    public var imageURL: URL? = nil
+    public var reads: Int64? = nil
+    public var mentions: Int64? = nil
+    public init() {}
+}

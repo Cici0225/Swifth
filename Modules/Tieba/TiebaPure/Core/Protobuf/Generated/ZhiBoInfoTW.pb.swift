@@ -1,3 +1,7 @@
+// Swifth batch11-live 贴吧续取（见 TIEBA-STATUS.md）
+// 源：Cici0225/Swift@42a74621405093febe9c33c32362ae5981329c7c Modules/Tieba/TiebaPure/Core/Protobuf/Generated/ZhiBoInfoTW.pb.swift
+// 原样迁入，未手改逻辑；发布/签到/消息残留核查见 TIEBA-STATUS.md。
+
 // DO NOT EDIT.
 // swift-format-ignore-file
 // swiftlint:disable all

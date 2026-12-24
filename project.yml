@@ -38,14 +38,21 @@ targets:
     type: framework
     platform: iOS
     sources:
-      # 批次2迁入 Modules/Tieba/TiebaPure + TiebaEntry.swift 后改回
-      # 旧仓的 sources/excludes（含 LICENSE、LICENSES 随 framework）。
+      # batch16-d 资源落位：递归收源先 excludes 许可证/隐私清单，
+      # 再显式 buildPhase: resources 单列随 framework，防
+      # XcodeGen duplicate tasks（无扩展名 LICENSE 尤其）。
+      # 包根 LICENSE 是微博的，贴吧的只随 TiebaModule。
       - path: Modules/Tieba
         excludes:
-          # 修编译 #22：TiebaUserProfileAPI 依赖 TiebaAPI/RequestBuilder/
-          # UserProfileMapper/Profile protobuf，属 batch14 贴吧 Live 闭包，
-          # 未迁入前暂排除（文件保留，batch14 迁入依赖后删此排除恢复）。
-          - "TiebaPure/Core/Network/TiebaUserProfileAPI.swift"
+          - LICENSE
+          - LICENSES/SwiftProtobuf-Apache-2.0.txt
+          - PrivacyInfo.xcprivacy
+      - path: Modules/Tieba/LICENSE
+        buildPhase: resources
+      - path: Modules/Tieba/LICENSES
+        buildPhase: resources
+      - path: Modules/Tieba/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: SwiftProtobuf
         product: SwiftProtobuf
@@ -62,9 +69,18 @@ targets:
     type: framework
     platform: iOS
     sources:
-      # batch10 已迁入 Modules/Zhihu 全量（含 Login/），递归收源；
-      # Assets/表情/LICENSE 未取到，落位规则见 CHANGES.md。
+      # batch16-d：LICENSE/PrivacyInfo 随 ZhihuModule framework；
+      # 表情 Resources 按 Bundle.main 读，放 App 包根平铺（见
+      # Swifth target），此处 excludes 防 framework 重复拷贝。
       - path: Modules/Zhihu
+        excludes:
+          - LICENSE
+          - PrivacyInfo.xcprivacy
+          - Resources
+      - path: Modules/Zhihu/LICENSE
+        buildPhase: resources
+      - path: Modules/Zhihu/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.zhihu
@@ -83,6 +99,15 @@ targets:
       - path: Modules/Weibo
         excludes:
           - "protocol/x-web.json"
+          # batch16-d：微博 LICENSE/PRIVACY/TERMS 按 Bundle.main
+          # 读、入 App 包根（见 Swifth target）；PrivacyInfo
+          # 随 WeiboModule framework 单列。
+          - LICENSE
+          - PrivacyInfo.xcprivacy
+          - docs/PRIVACY.md
+          - docs/TERMS.md
+      - path: Modules/Weibo/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.weibo
@@ -106,9 +131,22 @@ targets:
       # Assets.xcassets，避免 XcodeGen duplicate tasks。
       # batch13：ASSETCATALOG_COMPILER_APPICON_NAME 见下方
       # settings，缺它 actool 不生成 CFBundleIcons，桌面无图标。
-      # 仍未落位（文件未取到、不得引用不存在路径）：
-      # 知乎表情平铺包根、Assets 合并、LICENSE/PRIVACY/TERMS
-      # 分置，见 batch11 CHANGES.md 未完成项。
+      # batch16-d 资源落位（防 duplicate：递归 path: App 已收
+      # App/PrivacyInfo.xcprivacy 与 Assets.xcassets，不再单列）：
+      # 知乎表情 emoji_mapping.json + CI fetch 的 56 PNG 平铺
+      # 包根（ZhihuCommentEmoji 按 Bundle.main 读；构建前须跑
+      # SKIP_BUILD=1 bash scripts/fetch-assets.sh，workflow 已有
+      # 该步，否则只有 mapping 入包、图片全缺）；
+      # 微博 LICENSE/PRIVACY/TERMS 入包根（包根 LICENSE =
+      # 微博 GPL-3.0，非整体 AGPL，见 NOTICE.md/AboutPage）。
+      - path: Modules/Zhihu/Resources/Emojis
+        buildPhase: resources
+      - path: Modules/Weibo/LICENSE
+        buildPhase: resources
+      - path: Modules/Weibo/docs/PRIVACY.md
+        buildPhase: resources
+      - path: Modules/Weibo/docs/TERMS.md
+        buildPhase: resources
     dependencies:
       - target: TiebaModule
         embed: true

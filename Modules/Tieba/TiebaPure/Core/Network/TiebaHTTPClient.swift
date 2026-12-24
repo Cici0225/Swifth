@@ -1,15 +1,39 @@
-// Swifth 修编译（#22）：batch12 贴吧文件依赖补齐
+// Swifth batch10 Core 迁入（部分，GitHub 429 中断，见 tieba-verify.md）
 // 源：Cici0225/Swift@42a74621405093febe9c33c32362ae5981329c7c Modules/Tieba/TiebaPure/Core/Network/TiebaHTTPClient.swift
-// 原样迁入，未手改逻辑。
+// 发布/签到/消息相关声明已剥离；统一层未动。
 
 import Foundation
 import CryptoKit
 import SwiftProtobuf
 
-struct TiebaHTTPClient {
+// batch14（E-11/E-13）：字段改 let + 显式 Sendable；live 工厂定死
+// API Session 装配，禁止裸注入 .shared/default。
+struct TiebaHTTPClient: Sendable {
     static let maximumAPIResponseBytes = 16 * 1_024 * 1_024
-    var session: URLSession
-    var maximumResponseBytes = maximumAPIResponseBytes
+    let session: URLSession
+    let maximumResponseBytes: Int
+
+    init(session: URLSession, maximumResponseBytes: Int = maximumAPIResponseBytes) {
+        self.session = session
+        self.maximumResponseBytes = maximumResponseBytes
+    }
+
+    /// 生产装配：ephemeral（无持久 Cookie/缓存）+ httpCookieStorage=nil
+    /// + 不自动存/发 Cookie（凭据只经请求字段与显式 Cookie 头）+
+    /// 重定向仅允许 *.baidu.com https 的 GET/HEAD（POST 重定向取消，
+    /// 含 BDUSS/STOKEN 的 form body 不会被带到重定向目标）。
+    static func live() -> TiebaHTTPClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 60
+        return TiebaHTTPClient(session: SecureRemoteURLSession.make(
+            configuration: configuration,
+            redirectScope: .baiduHTTPS
+        ))
+    }
 
     func getJSON<T: Decodable>(
         _ endpoint: TiebaEndpoint,

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Swifth App 层（按实际 API 如实填）：
+         UserDefaults.standard 存统一筛选等 App 自有设置
+         （App/Unified/UnifiedFilter.swift），无 App Group suite、
+         无 @AppStorage。无跟踪、无广告/统计 SDK，开发者不收集数据；
+         平台流量由用户登录后直连各平台，App Store 隐私问卷另行核对。
+         未用：文件时间戳（App 层）、系统启动时间、磁盘空间、
+         活跃键盘——不声明。 -->
+    <key>NSPrivacyTracking</key>
+    <false/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

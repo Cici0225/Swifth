@@ -68,38 +68,115 @@ struct UnifiedAuthorHeader: View {
     }
 }
 
-/// 三大键：语义四平台一致（评论/转发或赞同/点赞收藏），玻璃按钮组。
+/// 三键（batch16-b 反馈6）：去玻璃改普通图标+数字，
+/// 顺序四平台统一 评论 / 点赞 / 收藏（右键是收藏不是转发；
+/// 转发数只在详情/引用语境展示，不占卡片三键）。
+/// 知乎点赞位为赞同（vote），图标用 thumbsup 与其余平台
+/// heart 区分语义、位置一致。计数 nil 时只显示图标不编造 0；
+/// 进行中禁用防重入，active 态填充图标+强调色。
 struct UnifiedActionBar: View {
     let post: UnifiedPost
+    /// 卡片场景传帖子本身：评论键即 NavigationLink 进详情
+    /// （目的地由 UnifiedFeedView 注册）；详情场景传 nil
+    /// 并用 onComment 滚动到评论区。
+    var commentLinkPost: UnifiedPost? = nil
     var onComment: () -> Void = {}
     var onLike: () -> Void = {}
     var onCollect: () -> Void = {}
+    var isTogglingLike = false
+    var isTogglingCollect = false
 
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                actionButton("bubble.right", count: post.counts.comments, active: false, action: onComment)
-                if post.id.platform == .zhihu {
-                    actionButton("arrowtriangle.up.fill", count: post.counts.upvotes,
-                                 active: post.viewerState.vote > 0, action: onLike)
-                } else {
-                    actionButton(post.viewerState.isLiked ? "heart.fill" : "heart",
-                                 count: post.counts.likes, active: post.viewerState.isLiked, action: onLike)
-                }
-                actionButton(post.viewerState.isCollected ? "star.fill" : "star",
-                             count: post.counts.favorites, active: post.viewerState.isCollected, action: onCollect)
-                Spacer()
+        HStack(spacing: 28) {
+            commentButton
+            if post.id.platform == .zhihu {
+                actionButton(
+                    icon: post.viewerState.vote > 0
+                        ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    count: post.counts.upvotes,
+                    active: post.viewerState.vote > 0,
+                    busy: isTogglingLike,
+                    label: post.viewerState.vote > 0 ? "取消赞同" : "赞同",
+                    action: onLike)
+            } else {
+                actionButton(
+                    icon: post.viewerState.isLiked ? "heart.fill" : "heart",
+                    count: post.counts.likes,
+                    active: post.viewerState.isLiked,
+                    busy: isTogglingLike,
+                    label: post.viewerState.isLiked ? "取消点赞" : "点赞",
+                    action: onLike)
             }
+            actionButton(
+                icon: post.viewerState.isCollected ? "star.fill" : "star",
+                count: post.counts.favorites,
+                active: post.viewerState.isCollected,
+                busy: isTogglingCollect,
+                label: post.viewerState.isCollected ? "取消收藏" : "收藏",
+                action: onCollect)
+            Spacer()
         }
     }
 
-    private func actionButton(_ icon: String, count: Int?, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(count.map { "\($0)" } ?? "", systemImage: icon)
-                .font(.footnote)
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+    @ViewBuilder
+    private var commentButton: some View {
+        if let commentLinkPost {
+            NavigationLink(value: commentLinkPost.freshPushCopy()) {
+                actionLabel(icon: "bubble.right",
+                            count: post.counts.comments, active: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                post.counts.comments.map { "评论，\($0)" } ?? "评论")
+        } else {
+            actionButton(
+                icon: "bubble.right", count: post.counts.comments,
+                active: false, busy: false,
+                label: "评论", action: onComment)
         }
-        .buttonStyle(.glass)
+    }
+
+    private func actionLabel(icon: String, count: Int?,
+                             active: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            if let count {
+                Text(Self.countText(count))
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .contentShape(Rectangle())
+    }
+
+    private func actionButton(icon: String, count: Int?, active: Bool,
+                              busy: Bool, label: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            actionLabel(icon: icon, count: count, active: active)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .opacity(busy ? 0.5 : 1)
+        .accessibilityLabel(
+            count.map { "\(label)，\($0)" } ?? label)
+    }
+
+    /// 计数缩写：1.2万 / 3.4亿 口径，四平台一致。
+    static func countText(_ count: Int) -> String {
+        switch count {
+        case ..<10_000:
+            return "\(count)"
+        case ..<100_000_000:
+            return trimmed(Double(count) / 10_000) + "万"
+        default:
+            return trimmed(Double(count) / 100_000_000) + "亿"
+        }
+    }
+
+    private static func trimmed(_ value: Double) -> String {
+        let text = String(format: "%.1f", value)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 }
 

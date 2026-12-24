@@ -23,6 +23,7 @@ struct ZhihuHistoryEntry: Codable, Hashable, Identifiable {
         case .article: return .article(contentID)
         case .pin: return .pin(contentID)
         case .question: return .question(contentID)
+        case .zvideo: return .zvideo(contentID)
         default: return nil
         }
     }
@@ -100,6 +101,22 @@ final class ZhihuReadingHistory {
         save()
     }
 
+    // batch14：按边界 id 删除（UI 只持有 DTO，不接触内部类型）。
+    func remove(id: String) {
+        entries.removeAll { $0.id == id }
+        save()
+    }
+
+    /// batch14：问题 / zvideo 详情也进本机历史（旧只记
+    /// 回答/文章/想法，问题与视频读过后历史里找不到）。
+    func record(kind: ZhihuContentKind, contentID: String, title: String,
+                excerpt: String, authorName: String?, avatarURL: URL?) {
+        record(ZhihuHistoryEntry(
+            kind: kind.rawValue, contentID: contentID, title: title,
+            excerpt: String(excerpt.prefix(100)),
+            authorName: authorName, avatarURL: avatarURL, readAt: Date()))
+    }
+
     func clear() {
         entries = []
         save()
@@ -121,4 +138,5 @@ final class ZhihuReadingHistory {
         }
     }
 }
-// OnlineHistoryEntry 不迁：在线历史不在 batch3 接口面，且含删除写操作。
+// batch14：在线历史已迁入（Models/ZhihuOnlineHistoryRecord +
+// ZhihuAPI.onlineHistoryURL/deleteOnlineHistory，账号功能抛错口径见协议）。

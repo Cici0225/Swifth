@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import ZhihuModule
 import WeiboModule
+import TiebaModule
 
 // 登录宿主接线（batch11）：入口在「我的」页账号区（HomePage.MyPage），
 // 账号管理只此一份（AGENTS 账号类唯一落点）。
@@ -9,6 +10,9 @@ import WeiboModule
 // - 知乎：用模块现成 ZhihuWebLoginView，出现 z_c0 回调 Cookie 后
 //   经 ZhihuLiveCoreService.login 做 /api/v4/me 服务端校验，
 //   校验通过才关闭并回调刷新；失败停留本页如实报错，可重试。
+// - 贴吧：模块内 public TiebaLoginHostView（包装 internal
+//   LoginWebView），Cookie 经 validateLogin 服务端校验并 save
+//   成功才回调，失败停留报错可重试（batch14 路A，E-06）。
 // - 微博 / X：⚠️ 未完成骨架。旧仓 Tidemeld 登录 UI 未迁入，
 //   本文件是最小 WebView 宿主：非持久化 WKWebView 打开站点、
 //   用户手动点「完成登录并校验」后收集对应域 Cookie，交给
@@ -37,9 +41,7 @@ struct AccountLoginHostView: View {
         case .weibo, .x:
             SkeletonWebLoginHostView(platform: platform, onSuccess: onSuccess)
         case .tieba:
-            // 贴吧登录宿主随贴吧批次接入，本批不冒充可达。
-            UnifiedEmptyState(title: "贴吧登录", systemImage: "person.crop.circle",
-                              message: "贴吧登录宿主接入中")
+            TiebaLoginHostView(onSuccess: onSuccess)
         }
     }
 }

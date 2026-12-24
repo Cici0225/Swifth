@@ -1,79 +1,105 @@
 import SwiftUI
 import ZhihuModule
 import WeiboModule
+import TiebaModule
 
-// 四模块页面（2026-12-24 顶栏新方案）：首页/关注/我的/搜索顶栏一致，
-// 见 ShellTopBar.swift 与 docs/TOPBAR.md。信息流/详情统一层不动，
-// 发布功能已砍。provider 注册恢复批次4 真实实现（批次1b 曾覆盖回占位）。
+// 四模块页面（顶栏方案见 ShellTopBar.swift）。发布功能已砍。
+//
+// batch16-a 反馈1（底栏始终不收缩）诊断与结构修复：
+// 旧首页/搜索是 GeometryReader + 横向 paging ScrollView 包两页
+// 纵向流。系统为 tabBarMinimizeBehavior 认定的 tab 主滚动视图
+// （contentScrollView, .bottom）是先遇到的横向容器，纵向流滚动
+// 不驱动底栏；关注/我的虽是单一容器，但内容短/占位、且滚动
+// 容器 ignoresSafeArea(.top) 脱离安全区，同样难触发。
+// 修复：每 tab 只保留一个纵向主滚动容器在层级里——双模式页
+// 同一时刻只渲染选中模式的流（模型缓存、切回不重拉），胶囊
+// 点按切换 + 横向滑动手势切换（不再跟手 paging，thumb 以
+// 弹簧动画落位）；滚动容器不 ignoresSafeArea，底部自然延伸
+// 到浮动底栏下。原生 tabBarMinimizeBehavior(.onScrollDown)
+// 不变（ShellRootView），不自绘模拟收缩。
 
-// MARK: - 横向 paging 容器（胶囊跟手切换）
+// MARK: - 双模式容器（胶囊切换，无横向 ScrollView）
 
-/// 两页横向 paging，progress 0...1 跟手驱动顶栏胶囊 thumb，
-/// 点按胶囊经 scrollTarget 滚页。纵向信息流在页内独立滚动。
-struct TopBarPagedContainer<First: View, Second: View>: View {
-    @Binding var progress: CGFloat
-    @Binding var scrollTarget: Int?
+/// 同一时刻只渲染选中页，保证 tab 内只有一个纵向主滚动容器。
+/// 横滑（横向位移占优）切换模式，与纵向滚动 simultaneous，
+/// 不抢纵滚与点按。
+struct TopBarModeContainer<First: View, Second: View>: View {
+    @Binding var selection: Int
     @ViewBuilder var first: () -> First
     @ViewBuilder var second: () -> Second
-    @State private var positionID: Int? = 0
 
     var body: some View {
-        GeometryReader { geo in
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    first().frame(width: geo.size.width).id(0)
-                    second().frame(width: geo.size.width).id(1)
-                }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $positionID)
-            .scrollIndicators(.hidden)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.x + geometry.contentInsets.leading
-            } action: { _, offsetX in
-                guard geo.size.width > 0 else { return }
-                progress = min(max(offsetX / geo.size.width, 0), 1)
-            }
-            .onChange(of: scrollTarget) { _, target in
-                guard let target else { return }
-                withAnimation(ModuleTopBarMetrics.spring) {
-                    positionID = target
-                }
-                scrollTarget = nil
+        Group {
+            if selection == 0 {
+                first()
+            } else {
+                second()
             }
         }
-        .ignoresSafeArea(edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 28)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > abs(dy) * 1.5 else { return }
+                    withAnimation(ModuleTopBarMetrics.spring) {
+                        if dx < -40 {
+                            selection = 1
+                        } else if dx > 40 {
+                            selection = 0
+                        }
+                    }
+                }
+        )
     }
 }
 
 // MARK: - 首页
 
 struct HomePage: View {
-    // 顶栏：大字「首页」+ 胶囊推荐/关注跟手切换 + 右聚合切换。
+    // 顶栏：大字「首页」+ 胶囊推荐/关注切换 + 右聚合切换。
     // 不要搜索框，无发布 + 号。
     @State private var topBar = ModuleTopBarState()
     @State private var selectedTab: PlatformTab = .aggregate
-    @State private var pageProgress: CGFloat = 0
-    @State private var scrollTarget: Int? = nil
+    @State private var modeSelection = 0
     @State private var showingAggregateSwitch = false
+    /// 推荐/关注模型缓存：切模式只换渲染的流，已加载内容保留。
+    @State private var feedModels: [FeedMode: UnifiedFeedModel]
 
-    private var source: AggregateFeedSource {
-        // batch11：注册表确认真 Provider——知乎/微博/X 的
-        // Provider 默认 service 已换 Live 实现（见各 Provider
-        // 文件），此处无需注入占位；贴吧随贴吧批次。
-        AggregateFeedSource(providers: [
+    init() {
+        _feedModels = State(initialValue: Self.makeModels(tab: .aggregate))
+    }
+
+    private static func makeModels(
+        tab: PlatformTab
+    ) -> [FeedMode: UnifiedFeedModel] {
+        // 注册表确认真 Provider——知乎/微博/X 的 Provider 默认
+        // service 已换 Live 实现（见各 Provider 文件），贴吧随
+        // 贴吧批次。
+        let source = AggregateFeedSource(providers: [
             .weibo: WeiboProvider(),
             .tieba: TiebaProvider(),
             .zhihu: ZhihuProvider(),
             .x: XProvider(),
         ])
+        return Dictionary(uniqueKeysWithValues: FeedMode.allCases.map {
+            mode in
+            (mode, UnifiedFeedModel {
+                if let platform = tab.platform,
+                   let provider = source.providers[platform] {
+                    return (try? await provider.feed(mode: mode,
+                                                     cursor: nil))
+                        ?? FeedPage(degradedNote: "\(platform.rawValue)加载失败")
+                }
+                return await source.feed(mode: mode)
+            })
+        })
     }
 
     var body: some View {
         NavigationStack {
-            TopBarPagedContainer(progress: $pageProgress,
-                                 scrollTarget: $scrollTarget) {
+            TopBarModeContainer(selection: $modeSelection) {
                 feed(mode: .recommend)
             } second: {
                 feed(mode: .following)
@@ -82,8 +108,12 @@ struct HomePage: View {
                 TopBarSegmentedCapsule(
                     labels: [FeedMode.recommend.label,
                              FeedMode.following.label],
-                    progress: pageProgress
-                ) { scrollTarget = $0 }
+                    progress: CGFloat(modeSelection)
+                ) { index in
+                    withAnimation(ModuleTopBarMetrics.spring) {
+                        modeSelection = index
+                    }
+                }
             } circleButton: {
                 // 不用 Menu：Menu label + glassEffect 在真机截图中
                 // 右侧圆形胶囊缺失；改普通 Button（与其余三模块
@@ -105,19 +135,37 @@ struct HomePage: View {
                 }
                 Button("取消", role: .cancel) {}
             }
+            .onChange(of: modeSelection) { _, _ in
+                topBar.reset()
+            }
+            .onChange(of: selectedTab) { _, tab in
+                feedModels = Self.makeModels(tab: tab)
+                topBar.reset()
+            }
         }
     }
 
+    // batch16-d（E-04）：贴吧无关注流接口。顶栏胶囊四模块
+    // 一致不动（硬规则），贴吧单选关注页不发请求、不显降级
+    // 报错，直接空态；聚合关注流在 AggregateFeedSource 跳过
+    // 贴吧（UnifiedAdapters）。
+    @ViewBuilder
     private func feed(mode: FeedMode) -> some View {
+        if mode == .following, selectedTab == .tieba {
+            UnifiedEmptyState(title: "贴吧暂无关注流",
+                              systemImage: "person.2.slash",
+                              message: "贴吧暂未提供关注流，推荐流照常可用。")
+        } else {
+            feedList(mode: mode)
+        }
+    }
+
+    private func feedList(mode: FeedMode) -> some View {
         UnifiedFeedView(
-            model: UnifiedFeedModel { [source, selectedTab, mode] in
-                if let platform = selectedTab.platform,
-                   let provider = source.providers[platform] {
-                    return (try? await provider.feed(mode: mode, cursor: nil))
-                        ?? FeedPage(degradedNote: "\(platform.rawValue)加载失败")
-                }
-                return await source.feed(mode: mode)
-            },
+            model: feedModels[mode]
+                ?? UnifiedFeedModel {
+                    FeedPage(degradedNote: "加载失败")
+                },
             onScrollOffset: { topBar.handleScroll(offset: $0) }
         )
         .id("\(selectedTab.rawValue)-\(mode.rawValue)")
@@ -180,12 +228,13 @@ struct FollowingPage: View {
 // MARK: - 我的
 
 struct MyPage: View {
-    // 胶囊搜索框「搜索设置项」只搜设置项（即时过滤设置列表，
-    // 账号区不受影响），右侧设置圆钮。
-    // batch11：账号区接真状态与登录宿主（LoginHosts.swift）——
+    // 反馈3 排版：账号登录在最上，其下依次我的关注/我的收藏/
+    // 浏览记录/离线缓存；设置不在列表里占段——顶栏搜索长胶囊
+    // 右侧圆胶囊（齿轮）点开设置项列表，长胶囊文字即时过滤
+    // 设置项。账号区接真状态与登录宿主（LoginHosts.swift）：
     // 点未登录平台进登录页，点已登录平台可登出/重新登录；
-    // 状态来自各 Provider.account()，不再恒显「未登录」。
-    // 贴吧登录随贴吧批次，本批仍占位标注。
+    // 状态来自各 Provider.account()。batch16-d：贴吧登录
+    // 宿主已接入（TiebaLoginHostView），账号区不再拦截贴吧。
     @State private var topBar = ModuleTopBarState()
     @State private var settingsQuery = ""
     @State private var showingSettings = false
@@ -198,7 +247,7 @@ struct MyPage: View {
         ("外观", "paintbrush"),
         ("通知", "bell"),
         ("隐私", "lock"),
-        ("离线缓存", "arrow.down.doc"),
+        ("屏蔽设置", "hand.raised"),
         ("关于", "info.circle"),
     ]
 
@@ -214,18 +263,10 @@ struct MyPage: View {
     var body: some View {
         NavigationStack {
             List {
-                // 批次10：顶部占位，搜索胶囊不压账号区
-                Section { Color.clear.frame(height: 4) }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                 Section("账号") {
                     ForEach([UnifiedPlatform.weibo, .tieba, .zhihu, .x],
                             id: \.self) { platform in
                         Button {
-                            if platform == .tieba {
-                                // 贴吧登录宿主未接入，不冒充可达。
-                                return
-                            }
                             if accountNames[platform] == nil {
                                 loginPlatform = platform
                             } else {
@@ -236,32 +277,55 @@ struct MyPage: View {
                                 Text(platform.rawValue)
                                     .foregroundStyle(.primary)
                                 Spacer()
-                                Text(accountNames[platform]
-                                     ?? (platform == .tieba ? "未登录（接入中）" : "未登录"))
+                                Text(accountNames[platform] ?? "未登录")
                                     .foregroundStyle(.secondary)
-                                if platform != .tieba {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
                             }
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                Section("设置") {
-                    if filteredSettings.isEmpty {
-                        Text("没有匹配的设置项")
-                            .foregroundStyle(.secondary)
+                // 账号下依次四入口（反馈3）。收藏/浏览记录现接
+                // 知乎页（ZhihuPages，未登录页内如实报错），
+                // 统一层四平台合并随对应批次；我的关注/离线
+                // 缓存未接入，如实占位不冒充可达。
+                Section {
+                    NavigationLink {
+                        UnifiedEmptyState(
+                            title: "我的关注",
+                            systemImage: "person.2",
+                            message: "四平台关注列表批次接入中")
+                    } label: {
+                        Label("我的关注", systemImage: "person.2")
                     }
-                    ForEach(filteredSettings, id: \.title) { item in
-                        Label(item.title, systemImage: item.icon)
+                    NavigationLink {
+                        ZhihuCollectionsPage()
+                    } label: {
+                        Label("我的收藏", systemImage: "star")
+                    }
+                    NavigationLink {
+                        ZhihuHistoryPage()
+                    } label: {
+                        Label("浏览记录",
+                              systemImage: "clock.arrow.circlepath")
+                    }
+                    NavigationLink {
+                        UnifiedEmptyState(
+                            title: "离线缓存",
+                            systemImage: "arrow.down.doc",
+                            message: "离线缓存批次接入中")
+                    } label: {
+                        Label("离线缓存", systemImage: "arrow.down.doc")
                     }
                 }
             }
-            // 状态栏沉浸（批次9）：与统一流一致。
-            .ignoresSafeArea(edges: .top)
+            // 不 ignoresSafeArea（反馈1/4）：List 是 tab 唯一主
+            // 滚动容器，顶/底占位由 moduleTopBar contentMargins
+            // 给，账号区初始不被顶栏遮、末行不被底栏压。
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top
             } action: { _, offset in
@@ -278,8 +342,37 @@ struct MyPage: View {
                 .accessibilityLabel("设置")
             }
             .sheet(isPresented: $showingSettings) {
-                UnifiedEmptyState(title: "设置", systemImage: "gearshape",
-                                  message: "设置批次接入中")
+                NavigationStack {
+                    List {
+                        if filteredSettings.isEmpty {
+                            Text("没有匹配的设置项")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(filteredSettings, id: \.title) { item in
+                            if item.title == "屏蔽设置" {
+                                NavigationLink {
+                                    ZhihuBlocklistPage()
+                                } label: {
+                                    Label(item.title,
+                                          systemImage: item.icon)
+                                }
+                            } else if item.title == "关于" {
+                                // batch16-d：关于页接许可证目录
+                                // （AboutPage，上游/整体/微博文档）。
+                                NavigationLink {
+                                    AboutPage()
+                                } label: {
+                                    Label(item.title,
+                                          systemImage: item.icon)
+                                }
+                            } else {
+                                Label(item.title, systemImage: item.icon)
+                            }
+                        }
+                    }
+                    .navigationTitle("设置")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
             }
             .sheet(item: $loginPlatform) { platform in
                 AccountLoginHostView(platform: platform) {
@@ -310,12 +403,14 @@ struct MyPage: View {
     }
 
     private func refreshAccounts() async {
-        // 顺序微博/贴吧/知乎/X；贴吧本批不查（登录未接入）。
+        // 顺序微博/贴吧/知乎/X，四平台都查真状态（batch16-d）。
         let weibo = await WeiboProvider().account()
+        let tieba = await TiebaProvider().account()
         let zhihu = await ZhihuProvider().account()
         let x = await XProvider().account()
         var names: [UnifiedPlatform: String] = [:]
         if let author = weibo.author { names[.weibo] = author.name }
+        if let author = tieba.author { names[.tieba] = author.name }
         if let author = zhihu.author { names[.zhihu] = author.name }
         if let author = x.author { names[.x] = author.name }
         accountNames = names
@@ -327,7 +422,7 @@ struct MyPage: View {
         case .weibo: try? await LiveWeiboCoreService().logout()
         case .zhihu: try? await ZhihuLiveCoreService().logout()
         case .x: try? await LiveXCoreService().logout()
-        case .tieba: break
+        case .tieba: try? await TiebaLiveCoreService().logout()
         }
         await refreshAccounts()
     }
@@ -336,18 +431,16 @@ struct MyPage: View {
 // MARK: - 搜索
 
 struct SearchPage: View {
-    // 胶囊热榜/话题横向滑动跟手切换，顶部工具栏没有搜索栏；
+    // 胶囊热榜/话题切换，顶部工具栏没有搜索栏；
     // 底栏 search role 点击效果保持现状（ShellRootView 不动）。
     // 右侧圆形为四平台勾选入口（占位），保四模块等宽一致。
     @State private var topBar = ModuleTopBarState()
-    @State private var pageProgress: CGFloat = 0
-    @State private var scrollTarget: Int? = nil
+    @State private var modeSelection = 0
     @State private var showingPlatformFilter = false
 
     var body: some View {
         NavigationStack {
-            TopBarPagedContainer(progress: $pageProgress,
-                                 scrollTarget: $scrollTarget) {
+            TopBarModeContainer(selection: $modeSelection) {
                 UnifiedFeedView(
                     model: UnifiedFeedModel {
                         FeedPage(degradedNote: "热榜批次接入中")
@@ -364,8 +457,11 @@ struct SearchPage: View {
             }
             .moduleTopBar(title: "搜索", state: topBar) {
                 TopBarSegmentedCapsule(labels: ["热榜", "话题"],
-                                       progress: pageProgress) {
-                    scrollTarget = $0
+                                       progress: CGFloat(modeSelection)) {
+                    index in
+                    withAnimation(ModuleTopBarMetrics.spring) {
+                        modeSelection = index
+                    }
                 }
             } circleButton: {
                 Button { showingPlatformFilter = true } label: {
@@ -378,6 +474,9 @@ struct SearchPage: View {
                 UnifiedEmptyState(title: "平台筛选",
                                   systemImage: "line.3.horizontal.decrease",
                                   message: "四平台勾选批次接入中")
+            }
+            .onChange(of: modeSelection) { _, _ in
+                topBar.reset()
             }
         }
     }

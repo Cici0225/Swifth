@@ -1,6 +1,6 @@
-// Swifth 修编译（#22）：batch12 贴吧文件依赖补齐
+// Swifth batch10 Core 迁入（部分，GitHub 429 中断，见 tieba-verify.md）
 // 源：Cici0225/Swift@42a74621405093febe9c33c32362ae5981329c7c Modules/Tieba/TiebaPure/Core/Network/TiebaEndpoint.swift
-// 原样迁入，未手改逻辑。
+// 发布/签到/消息相关声明已剥离；统一层未动。
 
 import Foundation
 
@@ -11,7 +11,6 @@ enum TiebaEndpoint {
     static let socialBase = URL(string: "https://tiebac.baidu.com")!
 
     case login
-    case postingLogin
     case initNickname
     case webMyInfo
     case followedForums
@@ -34,23 +33,15 @@ enum TiebaEndpoint {
     case forumMembership
     case followForum
     case unfollowForum
-    case signForum
     case threadStoreList
     case addThreadStore
     case removeThreadStore
     case agreePost
-    case webAddThread
-    case webAddPost(timestamp: Int64)
-    case webUploadPicture(nonce: String)
-    case addPost
-    case uploadPicture
 
     var url: URL {
         switch self {
         case .login:
             return Self.appBase.appending(path: "/c/s/login")
-        case .postingLogin:
-            return Self.protobufBase.appending(path: "/c/s/login")
         case .initNickname:
             return Self.appBase.appending(path: "/c/s/initNickname")
         case .webMyInfo:
@@ -122,8 +113,6 @@ enum TiebaEndpoint {
             return Self.socialBase.appending(path: "/c/c/forum/like")
         case .unfollowForum:
             return Self.socialBase.appending(path: "/c/c/forum/unfavolike")
-        case .signForum:
-            return Self.appBase.appending(path: "/c/c/forum/sign")
         case .threadStoreList:
             return Self.appBase.appending(path: "/c/u/feed/threadStoreList")
         case .addThreadStore:
@@ -132,25 +121,6 @@ enum TiebaEndpoint {
             return Self.appBase.appending(path: "/c/c/post/rmstore")
         case .agreePost:
             return Self.socialBase.appending(path: "/c/c/agree/opAgree")
-        case .webAddThread:
-            return Self.base.appending(path: "/f/commit/thread/add")
-        case let .webAddPost(timestamp):
-            return Self.base
-                .appending(path: "/mo/q/apubpost")
-                .appending(queryItems: [.init(name: "_t", value: String(timestamp))])
-        case let .webUploadPicture(nonce):
-            return Self.base
-                .appending(path: "/mo/q/cooluploadpic")
-                .appending(queryItems: [
-                    .init(name: "type", value: "ajax"),
-                    .init(name: "r", value: nonce)
-                ])
-        case .addPost:
-            return Self.protobufBase
-                .appending(path: "/c/c/post/add")
-                .appending(queryItems: [.init(name: "cmd", value: "309731")])
-        case .uploadPicture:
-            return Self.protobufBase.appending(path: "/c/s/uploadPicture")
         }
     }
 }

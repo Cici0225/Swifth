@@ -2,7 +2,7 @@ import SwiftUI
 
 // 列表类唯一实现：聚合/关注/平台流同一容器。
 // 对照 Swift/App/UnifiedFeed.swift；数据源接口注入，
-// 分页/刷新/降级标注统一；详情 push 走系统 zoom 转场。
+// 分页/刷新/降级标注统一；batch16-c 详情改标准 push 转场（去 zoom）。
 
 @MainActor
 @Observable
@@ -32,7 +32,6 @@ struct UnifiedFeedView: View {
     /// 纵向滚动归一 offset 回调（0=顶部），供顶栏 compact 方向累计；
     /// 统一层 UI 不变，仅透出滚动量。
     var onScrollOffset: ((CGFloat) -> Void)? = nil
-    @Namespace private var transitionNamespace
 
     var body: some View {
         ScrollView {
@@ -51,17 +50,21 @@ struct UnifiedFeedView: View {
                         UnifiedCard(post: post)
                     }
                     .buttonStyle(.plain)
-                    .matchedTransitionSource(id: post.id.key, in: transitionNamespace)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
         }
-        // 状态栏沉浸（批次9）：流延伸到状态栏下滚动，
-        // 顶部占位由 moduleTopBar contentMargins 恒定给出，
-        // scrollEdgeEffect 系统渐变模糊保可读、无灰横带。
-        .ignoresSafeArea(edges: .top)
+        // batch16-a：不 ignoresSafeArea(.top)。旧写法让主滚动
+        // 视图脱离安全区、且首页/搜索外层还有横向 paging
+        // ScrollView，系统认定的 tab contentScrollView 不是
+        // 纵向流，tabBarMinimizeBehavior 始终不触发（反馈1）。
+        // 现在纵向流是 tab 内唯一主滚动容器，底部延伸到浮动
+        // 底栏下；顶/底占位由 moduleTopBar contentMargins 给
+        // （顶=展开顶栏+间隙、底=底栏+间隙，反馈4 不重叠）。
         .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in
@@ -71,7 +74,6 @@ struct UnifiedFeedView: View {
         .task { if model.posts.isEmpty { await model.refresh() } }
         .navigationDestination(for: UnifiedPost.self) { post in
             UnifiedDetailView(post: post)
-                .navigationTransition(.zoom(sourceID: post.id.key, in: transitionNamespace))
         }
     }
 }

@@ -3,9 +3,28 @@ import SwiftUI
 // 评论类唯一实现：列表/楼层/回复一套；无接口平台如实占位。
 // 对照 Swift/App/UnifiedComment.swift。回复输入属写操作，
 // 仅用户点击触发；发布功能砍掉不含发帖，评论回复保留接口位。
+//
+// batch16-c 评论布局：头像 | 用户名+楼主徽标 / 正文 /
+// 底行左「楼主回复了」+时间，右赞+回复数。
+// 数据缺项一律隐藏（不填 0、不编造）：
+// - 楼主徽标：评论作者 id == 帖作者 id 才显（id 缺失不显）；
+// - 「楼主回复了」：该评论的回复里有楼主才显；
+// - 回复数：counts.comments（微博 childCount/X repliesCount/
+//   知乎·贴吧已加载子回复数），无则隐藏；
+// - 时间/赞缺失隐藏。楼层号（贴吧）保留在用户名后。
+// batch16-b（反馈5）：底行赞真接线（微博/知乎/X 回复帖），
+// 乐观更新+失败回滚+未登录提示；贴吧 Core 无楼层赞签名，
+// 只显示赞数不给按钮。列表加载/分页/错误态由详情页驱动。
 
 struct UnifiedCommentList: View {
     let comments: [UnifiedComment]
+    /// 帖作者 id（楼主判定）；空串=未知，不显楼主徽标。
+    var postAuthorID: String = ""
+    /// 评论赞接线上下文：详情页传入 provider+来源帖
+    /// （routeOwner 透传）；nil 时只读展示（旧调用兼容）。
+    var provider: (any PlatformContentProvider)? = nil
+    var post: UnifiedPost? = nil
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("评论").font(.headline)
@@ -13,11 +32,16 @@ struct UnifiedCommentList: View {
                 Text("暂无评论").font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(comments) { comment in
-                UnifiedCommentRow(comment: comment)
+                UnifiedCommentRow(comment: comment,
+                                  postAuthorID: postAuthorID,
+                                  provider: provider, post: post)
                 if !comment.replies.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(comment.replies) { reply in
-                            UnifiedCommentRow(comment: reply)
+                            UnifiedCommentRow(
+                                comment: reply,
+                                postAuthorID: postAuthorID,
+                                provider: provider, post: post)
                         }
                     }
                     .padding(.leading, 44)
@@ -29,27 +53,163 @@ struct UnifiedCommentList: View {
 
 struct UnifiedCommentRow: View {
     let comment: UnifiedComment
+    var postAuthorID: String = ""
+    var provider: (any PlatformContentProvider)? = nil
+    var post: UnifiedPost? = nil
+
+    @State private var isLiked: Bool
+    @State private var likeCount: Int?
+    @State private var isToggling = false
+    @State private var alertMessage: String?
+
+    init(comment: UnifiedComment,
+         postAuthorID: String = "",
+         provider: (any PlatformContentProvider)? = nil,
+         post: UnifiedPost? = nil) {
+        self.comment = comment
+        self.postAuthorID = postAuthorID
+        self.provider = provider
+        self.post = post
+        _isLiked = State(initialValue: comment.viewerState.isLiked)
+        _likeCount = State(initialValue: comment.counts.likes)
+    }
+
+    private var canLike: Bool {
+        provider?.supportsCommentLike == true && post != nil
+    }
+
+    private var isPostAuthor: Bool {
+        !postAuthorID.isEmpty && comment.author.id == postAuthorID
+    }
+
+    private var postAuthorReplied: Bool {
+        !postAuthorID.isEmpty
+            && comment.replies.contains { $0.author.id == postAuthorID }
+    }
+
+    private var replyCount: Int? {
+        if let count = comment.counts.comments, count > 0 { return count }
+        return comment.replies.isEmpty ? nil : comment.replies.count
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             UnifiedAvatarView(author: comment.author, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(comment.author.name).font(.footnote.weight(.semibold))
+                    Text(comment.author.name)
+                        .font(.footnote.weight(.semibold)).lineLimit(1)
+                    if isPostAuthor {
+                        Text("楼主")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Color.accentColor, in: Capsule())
+                    }
                     if let floor = comment.floorLabel {
                         Text(floor).font(.caption2).foregroundStyle(.secondary)
                     }
-                    if let date = comment.createdAt {
-                        Text(date.formatted(.relative(presentation: .named)))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
+                }
+                if let replyTo = comment.replyToName, !replyTo.isEmpty {
+                    Text("回复 @\(replyTo)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 RichTextView(richText: comment.body).font(.subheadline)
-                if let likes = comment.counts.likes {
-                    Label("\(likes)", systemImage: "heart")
+                    .textSelection(.enabled)
+                bottomRow
+            }
+            Spacer(minLength: 0)
+        }
+        .alert("提示", isPresented: Binding(
+            get: { alertMessage != nil },
+            set: { if !$0 { alertMessage = nil } })) {
+            Button("好", role: .cancel) { alertMessage = nil }
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    /// 底行：左「楼主回复了」+时间，右赞+回复数；全缺失不占位。
+    @ViewBuilder
+    private var bottomRow: some View {
+        if postAuthorReplied || comment.createdAt != nil
+            || likeCount != nil || canLike || replyCount != nil {
+            HStack(spacing: 8) {
+                if postAuthorReplied {
+                    Text("楼主回复了")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                if let date = comment.createdAt {
+                    Text(date.formatted(.relative(presentation: .named)))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                likeButton
+                if let replyCount {
+                    Label("\(replyCount)", systemImage: "bubble.right")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer()
+        }
+    }
+
+    /// 底行右赞（batch16-b）：可赞平台为真按钮（乐观/回滚），
+    /// 不可赞（贴吧）只显示赞数；无赞数且可赞时只显图标。
+    @ViewBuilder
+    private var likeButton: some View {
+        if canLike {
+            Button {
+                Task { await toggleLike() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isLiked ? "heart.fill" : "heart")
+                    if let likeCount {
+                        Text(UnifiedActionBar.countText(likeCount))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(
+                    isLiked ? Color.accentColor : Color.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isToggling)
+            .opacity(isToggling ? 0.5 : 1)
+            .accessibilityLabel(isLiked ? "取消点赞评论" : "点赞评论")
+        } else if let likeCount {
+            Label(UnifiedActionBar.countText(likeCount),
+                  systemImage: isLiked ? "heart.fill" : "heart")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggleLike() async {
+        guard let provider, let post, !isToggling else { return }
+        let account = await provider.account()
+        guard account.isLoggedIn else {
+            alertMessage =
+                "未登录\(post.id.platform.rawValue)，请先在「我的」登录后重试"
+            return
+        }
+        let target = !isLiked
+        isToggling = true
+        defer { isToggling = false }
+        let snapshotLiked = isLiked
+        let snapshotCount = likeCount
+        isLiked = target
+        if let likeCount {
+            self.likeCount = max(0, likeCount + (target ? 1 : -1))
+        }
+        do {
+            try await provider.setCommentLiked(
+                commentID: comment.id, routeOwner: post.routeOwner,
+                liked: target)
+        } catch {
+            isLiked = snapshotLiked
+            likeCount = snapshotCount
+            alertMessage = UnifiedErrorMessage.text(
+                for: error, platform: post.id.platform)
         }
     }
 }

@@ -20,6 +20,8 @@ public protocol WeiboCoreService: Sendable {
     func homePage(cursor: String?) async throws -> WeiboPage<WeiboPostSummary>
     func searchPage(query: String, cursor: String?) async throws -> WeiboPage<WeiboPostSummary>
     func hotSearchItems() async throws -> [WeiboHotItem]
+    // batch16-c：话题阅读/讨论统计（topicHeads 接线）。
+    func topicSummary(name: String) async throws -> WeiboTopicSummary?
     func detail(id: String, owner: String) async throws -> WeiboPostSummary
     func commentsPage(statusID: String, authorID: String,
                       cursor: String?, hot: Bool) async throws -> WeiboPage<WeiboCommentSummary>
@@ -49,6 +51,7 @@ public protocol WeiboCoreService: Sendable {
 }
 
 public extension WeiboCoreService {
+    func topicSummary(name: String) async throws -> WeiboTopicSummary? { nil }
     func commentsPage(statusID: String, authorID: String, owner: String,
                       cursor: String?, hot: Bool) async throws -> WeiboPage<WeiboCommentSummary> {
         try await commentsPage(statusID: statusID, authorID: authorID, cursor: cursor, hot: hot)

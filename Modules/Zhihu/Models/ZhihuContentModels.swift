@@ -177,7 +177,7 @@ struct ZhihuFeedTarget: Hashable, Identifiable, Sendable {
         case .article: return .article(id)
         case .question: return .question(id)
         case .pin: return .pin(id)
-        case .zvideo: return URL(string: "https://www.zhihu.com/zvideo/\(id)").map(ZhihuRoute.web)
+        case .zvideo: return .zvideo(id)  // batch14：不再降级网页死条目
         case .unknown: return nil
         }
     }
@@ -281,6 +281,7 @@ extension ZhihuFeedParser {
         case .article(let value): (kind, id) = (.article, value)
         case .question(let value): (kind, id) = (.question, value)
         case .pin(let value): (kind, id) = (.pin, value)
+        case .zvideo(let value): (kind, id) = (.zvideo, value)
         default: return nil
         }
         let children = card["children"].array
@@ -555,7 +556,59 @@ struct ZhihuFavoriteFolderRecord: Hashable, Identifiable, Sendable {
     }
 }
 
-// DailyStory/CollectionInfo 不迁：日报与收藏夹详情不在 batch3 接口面，无引用。
+/// batch14 收藏夹浏览的夹元信息（旧 Models.CollectionInfo 原样迁入；
+/// batch10 以「不在接口面」剔除，REVIEW-XIAOBAI 判定独有保留后补回）。
+struct ZhihuCollectionInfoRecord: Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var description: String
+    var itemCount: Int
+    var followerCount: Int
+    var isPublic: Bool
+
+    init?(json: ZhihuJSONValue) {
+        guard let id = json["id"].nonEmptyString else { return nil }
+        self.id = id
+        title = json["title"].stringValue
+        description = ZhihuHTML.plainText(json["description"].stringValue)
+        itemCount = json["item_count"].int ?? json["answer_count"].intValue
+        followerCount = json["follower_count"].intValue
+        isPublic = json["is_public"].bool ?? true
+    }
+}
+
+/// batch14 在线浏览历史一条（旧 ReadingHistory.OnlineHistoryEntry
+/// 解析原样迁入；删除写操作在 ZhihuAPI.deleteOnlineHistory）。
+struct ZhihuOnlineHistoryRecord: Hashable, Identifiable, Sendable {
+    var contentToken: String
+    var contentType: String
+    var title: String
+    var summary: String
+    var authorName: String?
+    var detail: String
+    var url: URL?
+    var readTime: Int
+
+    var id: String { "\(contentType):\(contentToken)" }
+
+    init?(json: ZhihuJSONValue) {
+        let data = json["data"]
+        guard let token = data["extra"]["content_token"].nonEmptyString else { return nil }
+        contentToken = token
+        contentType = data["extra"]["content_type"].stringValue
+        title = ZhihuHTML.plainText(data["header"]["title"].stringValue)
+        summary = ZhihuHTML.plainText(data["content"]["summary"].stringValue)
+        authorName = data["content"]["author_name"].nonEmptyString
+        detail = data["matrix"][0]["data"]["text"].nonEmptyString ?? contentType
+        // 修：只保留知乎域链接，站外 action.url 不透传给 UI 打开。
+        url = data["action"]["url"].nonEmptyString
+            .flatMap(URL.init(string:))
+            .flatMap { ZhihuClient.isZhihuHost($0.host) ? $0 : nil }
+        readTime = data["extra"]["read_time"].intValue
+    }
+}
+
+// DailyStory 不迁：日报不在接口面（与本批独有清单无关，未删判定见 NOTES）。
 enum ZhihuSearchResultRecord: Hashable, Identifiable, Sendable {
     case content(ZhihuFeedItem)
     case people(ZhihuAuthorRecord)

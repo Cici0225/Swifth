@@ -6,7 +6,8 @@ import WeiboModule
 // 时间线、详情祖先链+引用帖+回复串、点赞/转发保留。
 // X 不进聚合混排（AggregateFeedSource 只混微博/贴吧/知乎），
 // 独立入口与可选搜索位，未勾选零请求由搜索装配保证。
-// 无 xPublish/回复/引用发布；通知/私信/收藏无接口如实占位。
+// 无 xPublish/回复/引用发布；通知/私信无接口如实占位，
+// 收藏无真接口走本地（batch16-b UnifiedLocalFavorites）。
 // 敏感媒体 isSensitive 透传统一层逐条点显。账号顺序 X 第四。
 
 struct XProvider: PlatformContentProvider {
@@ -65,17 +66,42 @@ struct XProvider: PlatformContentProvider {
     func comments(postID: UnifiedPostID, routeOwner: String, authorID: String,
                   cursor: String?) async throws -> [UnifiedComment]
     {
+        try await commentsPage(
+            postID: postID, routeOwner: routeOwner,
+            authorID: authorID, cursor: cursor).comments
+    }
+
+    /// batch16-b（反馈5）：回复串分页真游标。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?)
+        async throws -> CommentsPage
+    {
         let page = try await service.repliesPage(
             id: Self.originalID(from: postID), owner: routeOwner, cursor: cursor)
-        return page.items.map { item in
-            UnifiedComment(
-                id: item.id,
-                author: Self.unifiedAuthor(item),
-                body: RichText(parsing: item.text),
-                createdAt: item.createdAt,
-                counts: UnifiedCounts(likes: item.likesCount),
-                viewerState: UnifiedViewerState(isLiked: item.liked))
-        }
+        return CommentsPage(
+            comments: page.items.map { item in
+                UnifiedComment(
+                    id: item.id,
+                    author: Self.unifiedAuthor(item),
+                    body: RichText(parsing: item.text),
+                    createdAt: item.createdAt,
+                    counts: UnifiedCounts(
+                        comments: item.repliesCount > 0 ? item.repliesCount : nil,
+                        likes: item.likesCount),
+                    viewerState: UnifiedViewerState(isLiked: item.liked))
+            },
+            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
+
+    var collectRequiresLogin: Bool { false }
+    var supportsCommentLike: Bool { true }
+
+    /// X 评论即回复帖，评论赞 = 对回复帖点赞（真接口）。
+    func setCommentLiked(commentID: String, routeOwner: String,
+                         liked: Bool) async throws
+    {
+        try await service.setLiked(
+            id: commentID, owner: routeOwner, liked: liked)
     }
 
     func search(query: String) async throws -> FeedPage {
@@ -143,7 +169,13 @@ struct XProvider: PlatformContentProvider {
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
-        throw UnifiedError.unsupported("X 无收藏接口，本地收藏接入中")
+        // batch16-b（反馈5）：X 无收藏真接口，走本地收藏。
+        // 键用原帖 id（entryID|originalID 条目身份不进收藏键，
+        // 同一原帖不同转发条目收藏态一致）。
+        UnifiedLocalFavorites.setCollected(
+            UnifiedPostID(platform: .x,
+                          rawID: Self.originalID(from: postID)),
+            collected: collected)
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
@@ -192,9 +224,25 @@ struct XProvider: PlatformContentProvider {
                                   reposts: item.repostsCount,
                                   likes: item.likesCount),
             viewerState: UnifiedViewerState(
-                isLiked: item.liked, isReposted: item.reposted),
+                isLiked: item.liked, isReposted: item.reposted,
+                isCollected: UnifiedLocalFavorites.isCollected(
+                    UnifiedPostID(platform: .x, rawID: item.originalID))),
             kindLabel: item.isPinned ? "置顶" : nil,
             actionText: item.repostedByName.map { "\($0) 转发了" })
+        // batch16-c：标签取帖内前 3 位横滑卡，其余标签拼
+        // 副标题只显不可点；X 无标签统计，统计全 nil 隐藏。
+        let tags = post.body.segments.compactMap { segment -> String? in
+            if case .topic(let text) = segment { return text }
+            return nil
+        }
+        if !tags.isEmpty {
+            let rest = tags.dropFirst(3)
+            post.topics = tags.prefix(3).map {
+                UnifiedTopicRef(
+                    name: $0,
+                    subtitle: rest.isEmpty ? nil : rest.joined(separator: " "))
+            }
+        }
         if let repostedByName = item.repostedByName {
             post.repostContext = UnifiedRepostContext(
                 author: UnifiedAuthor(

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- TiebaModule（按实际 API 如实填；
+         与上游 TiebaPure Resources/PrivacyInfo.xcprivacy 结论一致）：
+         UserDefaults.standard 存屏蔽名单/吧分类偏好（Blocklist、
+         ForumThreadCategory、PersistencePrimitives）；
+         文件时间戳仅访问 App 容器 Caches/TiebaPure/Emoticons 内
+         自有表情缓存的 contentModificationDate 做容量淘汰、
+         命中时更新 modificationDate（TiebaEmoticonRepository）。
+         无跟踪，开发者不收集数据。未用：系统启动时间、磁盘空间、
+         活跃键盘——不声明。Keychain 不是 required-reason API。 -->
+    <key>NSPrivacyTracking</key>
+    <false/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>C617.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

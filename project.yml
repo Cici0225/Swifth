@@ -113,6 +113,7 @@ targets:
         PRODUCT_NAME: Swifth
         # 模块名避开标准库保留名（沿用旧仓 SwiftApp 教训）；显示名 Swifth。
         PRODUCT_MODULE_NAME: SwifthApp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         # 生成的 Info.plist 默认不含 MinimumOSVersion，Package 自检需要。
         INFOPLIST_KEY_MinimumOSVersion: "26.0"

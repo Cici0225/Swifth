@@ -743,11 +743,11 @@ public struct LiveWeiboCoreService: WeiboCoreService {
                 } else {
                     isNetworkFailure = error is URLError
                 }
-                guard isNetworkFailure,
-                      let cached: Status? = await MainActor.run {
-                          WeiboCoreGraph.shared.cachedStatus(id, owner: resolvedOwner)
-                      }
-                else { throw error }
+                guard isNetworkFailure else { throw error }
+                let cached: Status? = await MainActor.run {
+                    WeiboCoreGraph.shared.cachedStatus(id, owner: resolvedOwner)
+                }
+                guard let cached else { throw error }
                 var summary = WeiboProjection.post(cached, owner: resolvedOwner)
                 summary.cacheNote = "网络失败，显示缓存内容"
                 return summary

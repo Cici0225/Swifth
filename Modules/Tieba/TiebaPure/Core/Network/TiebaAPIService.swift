@@ -175,4 +175,4 @@ extension TiebaAPIService {
     }
 }
 
-extension TiebaAPI: TiebaAPIService {}
+extension TiebaAPI: TiebaAPIService, @unchecked Sendable {}

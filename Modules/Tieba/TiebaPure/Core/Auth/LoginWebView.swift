@@ -230,7 +230,7 @@ struct LoginWebView: UIViewRepresentable {
             RunLoop.main.add(timer, forMode: .common)
         }
 
-        func stopCookiePolling() {
+        nonisolated func stopCookiePolling() {
             cookiePollTimer?.invalidate()
             cookiePollTimer = nil
         }

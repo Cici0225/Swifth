@@ -11,7 +11,7 @@ struct HomePage: View {
     private var source: AggregateFeedSource {
         AggregateFeedSource(providers: [
             .weibo: PlaceholderProvider(platform: .weibo),
-            .tieba: PlaceholderProvider(platform: .tieba),
+            .tieba: TiebaProvider(),
             .zhihu: PlaceholderProvider(platform: .zhihu),
             .x: PlaceholderProvider(platform: .x),
         ])

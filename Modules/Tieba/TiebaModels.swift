@@ -1,0 +1,178 @@
+import Foundation
+
+// 贴吧模块公开模型（批次2核心链路）。
+// 对照 Swift/Modules/Tieba/TiebaEntry.swift 的 TiebaAggregateItem /
+// TiebaForumSummary / TiebaAccountSummary 等 DTO 与 TiebaPure Domain
+// Models（ThreadSummary/Post/ContentBlock/Forum/Account）逐行核对后
+// 收敛为模块边界类型：App 统一层只经 TiebaProvider 映射，不直认
+// TiebaPure 内部类型。发布相关字段（草稿/投稿）全部砍掉。
+
+public struct TiebaForumSummary: Identifiable, Hashable, Sendable, Codable {
+    public var id: Int64
+    public var name: String
+    public var avatarURL: URL?
+    public var memberCount: Int?
+    public var threadCount: Int?
+    public var levelName: String
+    public var isSigned: Bool
+
+    public init(id: Int64, name: String, avatarURL: URL? = nil,
+                memberCount: Int? = nil, threadCount: Int? = nil,
+                levelName: String = "", isSigned: Bool = false) {
+        self.id = id; self.name = name; self.avatarURL = avatarURL
+        self.memberCount = memberCount; self.threadCount = threadCount
+        self.levelName = levelName; self.isSigned = isSigned
+    }
+}
+
+public struct TiebaAuthorSummary: Hashable, Sendable, Codable {
+    public var id: Int64
+    public var name: String
+    public var portrait: String?
+    public var avatarURL: URL?
+    public var isVerified: Bool
+
+    public init(id: Int64, name: String, portrait: String? = nil,
+                avatarURL: URL? = nil, isVerified: Bool = false) {
+        self.id = id; self.name = name; self.portrait = portrait
+        self.avatarURL = avatarURL; self.isVerified = isVerified
+    }
+}
+
+public enum TiebaContentBlock: Hashable, Sendable, Codable {
+    case text(String)
+    case image(url: URL, thumbnailURL: URL?, width: Int?, height: Int?)
+    case video(url: URL, coverURL: URL?, durationSeconds: Int?)
+    case emoticon(String)
+    case link(text: String, url: URL?)
+}
+
+public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
+    public var id: Int64
+    public var forumID: Int64?
+    public var forumName: String?
+    public var title: String?
+    public var excerpt: String
+    public var author: TiebaAuthorSummary
+    public var createdAt: Date?
+    public var replyCount: Int?
+    public var viewCount: Int?
+    public var likeCount: Int?
+    public var isLiked: Bool
+    public var isCollected: Bool
+    public var imageURLs: [URL]
+    public var isPinned: Bool
+    public var isFeatured: Bool
+
+    public init(id: Int64, forumID: Int64? = nil, forumName: String? = nil,
+                title: String? = nil, excerpt: String = "",
+                author: TiebaAuthorSummary, createdAt: Date? = nil,
+                replyCount: Int? = nil, viewCount: Int? = nil,
+                likeCount: Int? = nil, isLiked: Bool = false,
+                isCollected: Bool = false, imageURLs: [URL] = [],
+                isPinned: Bool = false, isFeatured: Bool = false) {
+        self.id = id; self.forumID = forumID; self.forumName = forumName
+        self.title = title; self.excerpt = excerpt; self.author = author
+        self.createdAt = createdAt; self.replyCount = replyCount
+        self.viewCount = viewCount; self.likeCount = likeCount
+        self.isLiked = isLiked; self.isCollected = isCollected
+        self.imageURLs = imageURLs; self.isPinned = isPinned
+        self.isFeatured = isFeatured
+    }
+}
+
+public struct TiebaPost: Identifiable, Hashable, Sendable, Codable {
+    public var id: Int64
+    public var threadID: Int64
+    public var floor: Int?
+    public var author: TiebaAuthorSummary
+    public var blocks: [TiebaContentBlock]
+    public var createdAt: Date?
+    public var likeCount: Int?
+    public var isLiked: Bool
+    public var subposts: [TiebaPost]
+
+    public init(id: Int64, threadID: Int64, floor: Int? = nil,
+                author: TiebaAuthorSummary, blocks: [TiebaContentBlock] = [],
+                createdAt: Date? = nil, likeCount: Int? = nil,
+                isLiked: Bool = false, subposts: [TiebaPost] = []) {
+        self.id = id; self.threadID = threadID; self.floor = floor
+        self.author = author; self.blocks = blocks; self.createdAt = createdAt
+        self.likeCount = likeCount; self.isLiked = isLiked; self.subposts = subposts
+    }
+
+    public var plainText: String {
+        blocks.compactMap { block -> String? in
+            switch block {
+            case .text(let text): return text
+            case .link(let text, _): return text
+            case .emoticon(let name): return name
+            case .image, .video: return nil
+            }
+        }.joined()
+    }
+}
+
+public struct TiebaThreadDetail: Sendable, Codable {
+    public var summary: TiebaThreadSummary
+    public var firstPost: TiebaPost?
+    public init(summary: TiebaThreadSummary, firstPost: TiebaPost? = nil) {
+        self.summary = summary; self.firstPost = firstPost
+    }
+}
+
+public struct TiebaPage<Item: Sendable>: Sendable {
+    public var items: [Item]
+    public var nextCursor: String?
+    public var hasMore: Bool
+    public init(items: [Item] = [], nextCursor: String? = nil, hasMore: Bool = false) {
+        self.items = items; self.nextCursor = nextCursor; self.hasMore = hasMore
+    }
+}
+
+public struct TiebaAccountSummary: Hashable, Sendable, Codable {
+    public var id: Int64?
+    public var name: String?
+    public var portrait: String?
+    public var avatarURL: URL?
+    public var detail: String?
+    public var isLoggedIn: Bool { name != nil || id != nil }
+
+    public init(id: Int64? = nil, name: String? = nil, portrait: String? = nil,
+                avatarURL: URL? = nil, detail: String? = nil) {
+        self.id = id; self.name = name; self.portrait = portrait
+        self.avatarURL = avatarURL; self.detail = detail
+    }
+}
+
+public enum TiebaError: Error, Sendable, Equatable {
+    case notLoggedIn
+    case sessionExpired
+    case network(String)
+    case unsupported(String)
+    case invalidCursor
+}
+
+/// 页码 cursor 编解码：旧 aggregatePage 用页码字符串，
+/// followingForumsPage 用 v1:批:偏移:pn；统一在此解析，禁止各页自拼。
+public enum TiebaCursor {
+    public static func page(from cursor: String?) -> Int {
+        guard let cursor, let page = Int(cursor), page > 0 else { return 1 }
+        return page
+    }
+    public static func nextPageCursor(current: Int, hasMore: Bool) -> String? {
+        hasMore ? String(current + 1) : nil
+    }
+}
+
+/// 图片 URL 规范化（对照 TiebaURL 职责）：http 升 https、去空白；
+/// 具体尺寸参数规则待 Core 文件逐行核对后补，台账登记。
+public enum TiebaImageURL {
+    public static func normalized(_ raw: String?) -> URL? {
+        guard var raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if raw.hasPrefix("//") { raw = "https:" + raw }
+        if raw.hasPrefix("http://") { raw = "https://" + raw.dropFirst(7) }
+        return URL(string: raw)
+    }
+}

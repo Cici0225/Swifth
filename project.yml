@@ -1,0 +1,141 @@
+# Swifth XcodeGen 工程（批次0骨架：全 SwiftUI 壳 + 三个 framework 模块占位）。
+# 对照 Cici0225/Swift 的 project.yml 重写：name/Bundle ID/模块名换新，
+# 全 target Swift 6 语言模式；资源规则（表情平铺、Assets 合并、LICENSE
+# 分置、AppIcon.icon）在对应批次迁入时按 PLAN.md §1.2/§2.2 逐项加回，
+# 骨架阶段不引用尚不存在的路径，保证 xcodegen 可直接生成。
+# 生成：xcodegen generate --spec project.yml（或 bash scripts/build-ipa.sh）
+# 最低 iOS 26；未签名 IPA 由 scripts/build-ipa.sh 打到 build/prebuilt.ipa。
+name: Swifth
+options:
+  minimumXcodeGenVersion: 2.46.0
+  bundleIdPrefix: com.cici0225
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "26.0"
+configs:
+  Debug: debug
+  Release: release
+packages:
+  # TiebaPure 的 protobuf 运行时（与上游锁定版本一致）。
+  # 骨架阶段 TiebaModule 仅占位，但保留依赖声明并链接，
+  # 提前验证 SPM 拉取与 embed 规则，批次2迁入生成代码时不再改工程。
+  SwiftProtobuf:
+    url: https://github.com/apple/swift-protobuf
+    exactVersion: 1.38.1
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # 全 target Swift 6 语言模式（旧仓仅 WeiboModule 为 6.0）；
+    # 严格并发检查随语言模式开启，迁移批次内逐文件消解。
+    SWIFT_VERSION: "6.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  TiebaModule:
+    type: framework
+    platform: iOS
+    sources:
+      # 批次2迁入 Modules/Tieba/TiebaPure + TiebaEntry.swift 后改回
+      # 旧仓的 sources/excludes（含 LICENSE、LICENSES 随 framework）。
+      - path: Modules/Tieba
+    dependencies:
+      - package: SwiftProtobuf
+        product: SwiftProtobuf
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.tieba
+        PRODUCT_NAME: TiebaModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  ZhihuModule:
+    type: framework
+    platform: iOS
+    sources:
+      # 批次3迁入 Modules/Zhihu/ZhihuPlusPlus 后改回旧仓
+      # sources/excludes（Assets/表情放 App resources，LICENSE 随包）。
+      - path: Modules/Zhihu
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.zhihu
+        PRODUCT_NAME: ZhihuModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  WeiboModule:
+    type: framework
+    platform: iOS
+    sources:
+      # 批次4迁入 Modules/Weibo/ios/Tidemeld 后改回旧仓
+      # sources/excludes（Assets 放 App resources，protocol 资源入 App）。
+      - path: Modules/Weibo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth.weibo
+        PRODUCT_NAME: WeiboModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  Swifth:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      # 批次5图标定稿后加回：
+      # - path: App/AppIcon.icon
+      #   buildPhase: resources
+      # 并恢复 ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon。
+      # 知乎/微博 Assets、表情平铺、x-web.json、LICENSE/PRIVACY/TERMS
+      # 等 App resources 在批次3/4 迁入时按旧仓结论逐项加回。
+    dependencies:
+      - target: TiebaModule
+        embed: true
+      - target: ZhihuModule
+        embed: true
+      - target: WeiboModule
+        embed: true
+      # SwiftProtobuf 只链接不 embed：Xcode 的 SPM 集成会自动嵌入动态
+      # 产物，XcodeGen 再加一份 copy 会报 Unexpected duplicate tasks。
+      - package: SwiftProtobuf
+        product: SwiftProtobuf
+        embed: false
+    settings:
+      base:
+        # 新 Bundle ID：四平台重新登录，旧 Swift 数据不迁移。
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swifth
+        PRODUCT_NAME: Swifth
+        # 模块名避开标准库保留名（沿用旧仓 SwiftApp 教训）；显示名 Swifth。
+        PRODUCT_MODULE_NAME: SwifthApp
+        GENERATE_INFOPLIST_FILE: YES
+        # 生成的 Info.plist 默认不含 MinimumOSVersion，Package 自检需要。
+        INFOPLIST_KEY_MinimumOSVersion: "26.0"
+        INFOPLIST_KEY_CFBundleDisplayName: Swifth
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: NO
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        # 视频画中画/后台播放（微博 Info.plist 原有声明）。
+        INFOPLIST_KEY_UIBackgroundModes: audio
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于将图片保存到相册
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于选择要发布的图片
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于录制语音
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  Swifth:
+    build:
+      targets:
+        Swifth: all
+    run:
+      config: Debug
+    archive:
+      config: Release

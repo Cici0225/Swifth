@@ -1,0 +1,20 @@
+# XcodeGen 生成物（真相源是 project.yml）
+*.xcodeproj/
+*.xcworkspace/
+
+# 构建产物
+build/
+DerivedData/
+*.ipa
+
+# SPM
+.build/
+.swiftpm/
+
+# 不入仓的二进制资产（scripts/fetch-assets.sh 拉取）
+Modules/Zhihu/ZhihuPlusPlus/Resources/Emojis/*.png
+
+# macOS / 编辑器
+.DS_Store
+xcuserdata/
+*.xcuserstate

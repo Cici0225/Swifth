@@ -2,5 +2,6 @@
 
 - run #24（commit `5918ba9`）：Build job 未被 macos-15 hosted runner 接走，排队约 15 分钟后取消；无 step 执行、无编译错误。
 - run #25（commit `ae170d2`，https://github.com/Cici0225/Swifth/actions/runs/51561984612）：同样 Failure，15m3s，annotations：`The job was not acquired by Runner of type hosted even after multiple attempts` + macOS arm64 容量提示；无 artifacts。
+- run #26（commit `dd823d6`）：ci-retry 触发后约 15 分钟，按要求再次重跑触发。
 - 结论：runner 容量问题，非代码问题；run23 的 Swift6 并发修复尚未被 CI 验证。
 - 本文件提交用于重新触发 CI 验证同一代码。

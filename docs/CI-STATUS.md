@@ -8,3 +8,4 @@
 - run #33（commit `dfa41a8`，batch16）：排队超 15 分钟未见接走，重触发 CI 验证同一代码。
 - run #36（commit `d81784b`，https://github.com/Cici0225/Swifth/actions/runs/51603982513）：排队约 15 分钟未被 hosted runner 接走（The job was not acquired by Runner of type hosted），非编译错误、无 artifacts；ci-retry 重触发 CI 验证同一代码（run35 guard/MainActor 修复）。
 - run #37（commit `b76970a`，https://github.com/Cici0225/Swifth/actions/runs/51612765636）：排队 15m2s 未被 hosted runner 接走（The job was not acquired by Runner of type hosted even after multiple attempts + macOS arm64 容量提示），非编译错误、无 artifacts；ci-retry 重触发 CI 验证同一代码（run35 guard/MainActor 修复）。
+- 2026-12-25 00:06 CST：按要求立即重触发 CI 验证同一代码，只修 bug、不扩范围。

@@ -3,6 +3,7 @@
 // 原样迁入，未手改逻辑；发布/签到/消息模型不带。
 
 import Foundation
+import Synchronization
 
 enum TiebaForumName {
     static func normalized(_ value: String) -> String {
@@ -89,22 +90,19 @@ enum TiebaContentFilter {
     // the main actor. The lock keeps both sides safe, and the first read
     // hydrates from persisted entries so muting applies before any UI has
     // touched BlocklistStore.
-    private static let blocklistLock = NSLock()
-    private static var storedBlocklist: BlocklistSnapshot?
+    private static let storedBlocklist = Mutex<BlocklistSnapshot?>(nil)
 
     static func updateBlocklist(_ snapshot: BlocklistSnapshot) {
-        blocklistLock.lock()
-        defer { blocklistLock.unlock() }
-        storedBlocklist = snapshot
+        storedBlocklist.withLock { $0 = snapshot }
     }
 
     static var blocklist: BlocklistSnapshot {
-        blocklistLock.lock()
-        defer { blocklistLock.unlock() }
-        if let storedBlocklist { return storedBlocklist }
-        let hydrated = BlocklistSnapshot(entries: BlocklistPersistence.loadEntries())
-        storedBlocklist = hydrated
-        return hydrated
+        storedBlocklist.withLock { stored in
+            if let stored { return stored }
+            let hydrated = BlocklistSnapshot(entries: BlocklistPersistence.loadEntries())
+            stored = hydrated
+            return hydrated
+        }
     }
 
     /// Server-page structural filtering. This intentionally excludes the

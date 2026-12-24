@@ -14,18 +14,18 @@ enum PersistenceAvailability: Equatable, Sendable {
     }
 }
 
-enum PersistenceFaultPoint: Equatable {
+enum PersistenceFaultPoint: Equatable, Sendable {
     case legacyMigration
     case repair
     case clearAll
 }
 
-struct PersistenceFaultInjector {
+struct PersistenceFaultInjector: Sendable {
     static let none = PersistenceFaultInjector { _ in }
 
-    private let handler: (PersistenceFaultPoint) throws -> Void
+    private let handler: @Sendable (PersistenceFaultPoint) throws -> Void
 
-    init(_ handler: @escaping (PersistenceFaultPoint) throws -> Void) {
+    init(_ handler: @escaping @Sendable (PersistenceFaultPoint) throws -> Void) {
         self.handler = handler
     }
 

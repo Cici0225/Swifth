@@ -12,7 +12,7 @@ struct HomePage: View {
         AggregateFeedSource(providers: [
             .weibo: PlaceholderProvider(platform: .weibo),
             .tieba: TiebaProvider(),
-            .zhihu: PlaceholderProvider(platform: .zhihu),
+            .zhihu: ZhihuProvider(),
             .x: PlaceholderProvider(platform: .x),
         ])
     }

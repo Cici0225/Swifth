@@ -346,28 +346,31 @@ final class ZhihuClient: @unchecked Sendable {
     @discardableResult
     func ensureGuestCookies(force: Bool = false) async -> Bool {
         if !force, cookies["d_c0"] != nil { return true }
-        guestLock.lock()
-        if let guestTask {
-            guestLock.unlock()
-            return await guestTask.value
+        // Swift 6：NSLock.lock()/unlock() 不可用于 async 上下文
+        // （可能跨挂起点持锁）。临界区只做同步的查/建/清
+        // guestTask，await 一律在锁外，用 withLock 收口。
+        let task: Task<Bool, Never> = guestLock.withLock {
+            if let guestTask {
+                return guestTask
+            }
+            let task = Task<Bool, Never> { [self] in
+                _ = try? await send(.get, "https://www.zhihu.com/signin?next=%2F", sign: false)
+                _ = try? await send(
+                    .post,
+                    "https://www.zhihu.com/udid",
+                    json: [:],
+                    headers: ["Origin": "https://www.zhihu.com"],
+                    sign: false
+                )
+                let ok = cookies["d_c0"] != nil
+                guestLock.withLock {
+                    guestTask = nil
+                }
+                return ok
+            }
+            guestTask = task
+            return task
         }
-        let task = Task<Bool, Never> { [self] in
-            _ = try? await send(.get, "https://www.zhihu.com/signin?next=%2F", sign: false)
-            _ = try? await send(
-                .post,
-                "https://www.zhihu.com/udid",
-                json: [:],
-                headers: ["Origin": "https://www.zhihu.com"],
-                sign: false
-            )
-            let ok = cookies["d_c0"] != nil
-            guestLock.lock()
-            guestTask = nil
-            guestLock.unlock()
-            return ok
-        }
-        guestTask = task
-        guestLock.unlock()
         return await task.value
     }
 }

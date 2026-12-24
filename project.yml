@@ -96,10 +96,11 @@ targets:
       # X 入口显式报错（xSpecError），不再静默空 spec。
       - path: Modules/Weibo/protocol/x-web.json
         buildPhase: resources
-      # 批次5图标定稿后加回：
-      # - path: App/AppIcon.icon
-      #   buildPhase: resources
-      # 并恢复 ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon。
+      # AppIcon 在 App/Assets.xcassets/AppIcon.appiconset，
+      # 由上面 path: App 递归收进 resources；不要再单列
+      # Assets.xcassets，避免 XcodeGen duplicate tasks。
+      # batch13：ASSETCATALOG_COMPILER_APPICON_NAME 见下方
+      # settings，缺它 actool 不生成 CFBundleIcons，桌面无图标。
       # 仍未落位（文件未取到、不得引用不存在路径）：
       # 知乎表情平铺包根、Assets 合并、LICENSE/PRIVACY/TERMS
       # 分置，见 batch11 CHANGES.md 未完成项。
@@ -122,6 +123,14 @@ targets:
         PRODUCT_NAME: Swifth
         # 模块名避开标准库保留名（沿用旧仓 SwiftApp 教训）；显示名 Swifth。
         PRODUCT_MODULE_NAME: SwifthApp
+        # batch13 修复桌面无图标：icon 批次曾有此行，batch11
+        # project.yml 以 skeleton 为基底时被丢掉。没有它，
+        # actool 只编 Assets.car、不往生成的 Info.plist 写
+        # CFBundleIcons/CFBundleIconName，SpringBoard 无图标
+        # （IPA 内仍能看到图标文件）。勿手写
+        # INFOPLIST_KEY_CFBundleIcons，嵌套字典应由 actool
+        # partial plist 合并生成。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         # 生成的 Info.plist 默认不含 MinimumOSVersion，Package 自检需要。
         INFOPLIST_KEY_MinimumOSVersion: "26.0"

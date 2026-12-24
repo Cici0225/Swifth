@@ -1,0 +1,220 @@
+import Foundation
+
+// 微博/X 模块边界模型（批次4）：对照 Swift Modules/Weibo
+// WeiboContentInterface.swift（852行）+ XContentInterface.swift（505行）
+// DTO 逐行核对后收敛。Swift 6 Sendable 值类型（旧 DTO 为 final class
+// + quoted 递归，改为 Box 递归）。发布字段不迁移：发微博/发评论/
+// 转发评论/xPublish/makeComposeViewController 已砍；点赞、X 转发
+// （repost 非发布新帖，旧仓保留）保留。账号顺序：微博第一、X 第四。
+// X 不进聚合混排、未勾选零请求（协议层由 Provider 保证）。
+
+public struct WeiboMediaSummary: Hashable, Sendable {
+    public enum Kind: Sendable, Hashable { case image, video, livePhoto }
+    public var kind: Kind = .image
+    public var url: URL
+    public var thumbnailURL: URL? = nil
+    public var width: Int? = nil
+    public var height: Int? = nil
+    public var durationSeconds: Int? = nil
+    public var isSensitive: Bool = false
+    public init(url: URL) { self.url = url }
+}
+
+public final class WeiboPostBox: @unchecked Sendable, Hashable {
+    public let post: WeiboPostSummary
+    public init(_ post: WeiboPostSummary) { self.post = post }
+    public static func == (l: WeiboPostBox, r: WeiboPostBox) -> Bool { l.post == r.post }
+    public func hash(into h: inout Hasher) { h.combine(post.id) }
+}
+
+public struct WeiboPostSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var owner: String = ""          // 账号宿主标识，写操作路由
+    public var authorID: String = ""
+    public var authorName: String = ""
+    public var authorAvatarURL: URL? = nil
+    public var authorVerified: Bool = false
+    public var authorFollowing: Bool = false
+    public var createdAt: Date? = nil
+    public var text: String = ""
+    public var sourceText: String? = nil
+    public var region: String? = nil
+    public var media: [WeiboMediaSummary] = []
+    public var repostsCount: Int = 0
+    public var commentsCount: Int = 0
+    public var likesCount: Int = 0
+    public var liked: Bool = false
+    public var quoted: WeiboPostBox? = nil  // 转发原帖
+    public var isAd: Bool = false
+    public var isPinned: Bool = false
+    public init() {}
+}
+
+public struct WeiboPage<Item: Sendable>: Sendable {
+    public var items: [Item]
+    public var nextCursor: String?
+    public var hasMore: Bool
+    public init(items: [Item], nextCursor: String? = nil, hasMore: Bool = false) {
+        self.items = items; self.nextCursor = nextCursor; self.hasMore = hasMore
+    }
+}
+
+public final class WeiboCommentBox: @unchecked Sendable, Hashable {
+    public let comment: WeiboCommentSummary
+    public init(_ c: WeiboCommentSummary) { comment = c }
+    public static func == (l: WeiboCommentBox, r: WeiboCommentBox) -> Bool { l.comment == r.comment }
+    public func hash(into h: inout Hasher) { h.combine(comment.id) }
+}
+
+public struct WeiboCommentSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var authorID: String = ""
+    public var authorName: String = ""
+    public var authorAvatarURL: URL? = nil
+    public var createdAt: Date? = nil
+    public var text: String = ""
+    public var sourceText: String? = nil
+    public var imageURLs: [URL] = []
+    public var likesCount: Int = 0
+    public var liked: Bool = false
+    public var children: [WeiboCommentBox] = []
+    public var childCount: Int = 0
+    public init() {}
+}
+
+public enum WeiboNoticeKind: String, CaseIterable, Sendable, Hashable {
+    case comments, mentions, likes, followers
+    public var label: String {
+        switch self {
+        case .comments: return "评论"
+        case .mentions: return "@我"
+        case .likes: return "赞"
+        case .followers: return "关注"
+        }
+    }
+}
+
+public struct WeiboNoticeSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var kind: WeiboNoticeKind = .comments
+    public var actorID: String = ""
+    public var actorName: String = ""
+    public var actorAvatarURL: URL? = nil
+    public var createdAt: Date? = nil
+    public var summary: String = ""
+    public var targetPost: WeiboPostBox? = nil
+    public init() {}
+}
+
+public struct WeiboHotItem: Hashable, Sendable, Identifiable {
+    public var word: String = ""
+    public var query: String = ""
+    public var rank: Int? = nil
+    public var heat: Int64? = nil
+    public var badge: String? = nil
+    public var isPinned: Bool = false
+    public var id: String { "\(isPinned ? "pin" : "\(rank ?? 0)"):\(query)" }
+    public init() {}
+}
+
+public struct WeiboAuthorSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var name: String = ""
+    public var avatarURL: URL? = nil
+    public var verified: Bool = false
+    public var description: String? = nil
+    public var location: String? = nil
+    public var verifiedReason: String? = nil
+    public var coverURL: URL? = nil
+    public var followersCount: Int? = nil
+    public var followingCount: Int? = nil
+    public var postsCount: Int? = nil
+    public var following: Bool = false
+    public init() {}
+}
+
+public struct WeiboAccountSummary: Hashable, Sendable {
+    public var id: String? = nil
+    public var name: String? = nil
+    public var avatarURL: URL? = nil
+    public var isLoggedIn: Bool { id != nil }
+    public init() {}
+}
+
+// MARK: - X（同模块，账号第四；敏感媒体逐条点显语义保留）
+
+public final class XPostBox: @unchecked Sendable, Hashable {
+    public let post: XPostSummary
+    public init(_ post: XPostSummary) { self.post = post }
+    public static func == (l: XPostBox, r: XPostBox) -> Bool { l.post == r.post }
+    public func hash(into h: inout Hasher) { h.combine(post.id) }
+}
+
+public struct XPostSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var owner: String = ""
+    public var authorID: String = ""
+    public var authorName: String = ""
+    public var handle: String = ""
+    public var authorAvatarURL: URL? = nil
+    public var createdAt: Date? = nil
+    public var text: String = ""
+    public var media: [WeiboMediaSummary] = []
+    public var repliesCount: Int = 0
+    public var repostsCount: Int = 0
+    public var likesCount: Int = 0
+    public var liked: Bool = false
+    public var reposted: Bool = false
+    public var quoted: XPostBox? = nil
+    public var repostedByName: String? = nil
+    public var replyToID: String? = nil
+    public var replyToHandles: [String] = []
+    public var isSensitive: Bool = false
+    public var isPinned: Bool = false
+    public init() {}
+}
+
+public struct XConversationSummary: Sendable {
+    public var post: XPostSummary? = nil
+    public var ancestors: [XPostSummary] = []
+    public var replies: [XPostSummary] = []
+    public var nextCursor: String? = nil
+    public var hasMore: Bool = false
+    public init() {}
+}
+
+public struct XAuthorSummary: Hashable, Sendable, Identifiable {
+    public var id: String = ""
+    public var name: String = ""
+    public var handle: String = ""
+    public var avatarURL: URL? = nil
+    public var coverURL: URL? = nil
+    public var description: String? = nil
+    public var location: String? = nil
+    public var followersCount: Int? = nil
+    public var followingCount: Int? = nil
+    public var postsCount: Int? = nil
+    public var following: Bool = false
+    public var followsMe: Bool = false
+    public var verified: Bool = false
+    public var isProtected: Bool = false
+    public var isSelf: Bool = false
+    public var isRequested: Bool = false
+    public init() {}
+}
+
+public struct XAccountSummary: Hashable, Sendable {
+    public var id: String? = nil
+    public var name: String? = nil
+    public var handle: String? = nil
+    public var avatarURL: URL? = nil
+    public var owner: String = ""
+    public var isLoggedIn: Bool { id != nil }
+    public init() {}
+}
+
+public enum WeiboError: Error, Sendable {
+    case unsupported(String)
+    case notLoggedIn
+    case network(String)
+}

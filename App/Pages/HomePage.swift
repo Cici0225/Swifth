@@ -10,10 +10,10 @@ struct HomePage: View {
 
     private var source: AggregateFeedSource {
         AggregateFeedSource(providers: [
-            .weibo: PlaceholderProvider(platform: .weibo),
+            .weibo: WeiboProvider(),
             .tieba: TiebaProvider(),
             .zhihu: ZhihuProvider(),
-            .x: PlaceholderProvider(platform: .x),
+            .x: XProvider(),
         ])
     }
 

@@ -222,6 +222,9 @@ struct MyPage: View {
                     }
                 }
             }
+            // 状态栏沉浸（批次9）：与统一流一致。
+            .ignoresSafeArea(edges: .top)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top
             } action: { _, offset in

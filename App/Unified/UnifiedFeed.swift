@@ -57,6 +57,11 @@ struct UnifiedFeedView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
+        // 状态栏沉浸（批次9）：流延伸到状态栏下滚动，
+        // 顶部占位由 moduleTopBar contentMargins 恒定给出，
+        // scrollEdgeEffect 系统渐变模糊保可读、无灰横带。
+        .ignoresSafeArea(edges: .top)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in

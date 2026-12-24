@@ -64,3 +64,16 @@ TopBarSegmentedCapsule 玻璃 thumb；点按标签滚页。纵向信息流页内
   圆底 + clipShape 保底可见。
 - 保留小白修复 6721568：泛型 Capsule→CapsuleContent，避免与
   SwiftUI Capsule 形状冲突，未回退。
+
+## 批次9 状态栏沉浸修复
+
+截图问题：状态栏下灰色横带。根因：顶栏底衬 ultraThinMaterial
+从安全区顶开始、mask 顶部全实，状态栏区与底衬之间硬边。
+
+修复：底衬向上延伸 safeTop 覆盖状态栏区，mask 顶部透明
+渐入（状态栏处 0.55）中段实底部渐出；内容区（统一流/
+我的 List/paging）ignoresSafeArea(.top) 可滚到状态栏下；
+scrollEdgeEffectStyle(.soft, for: .top) 系统渐变模糊叠加。
+overlay 本身不忽略安全区，控件不进状态栏。占位恒定不变。
+真机看点：状态栏下无横带、滚动内容模糊连续、顶栏文字
+可读、contentMargins 与 ignoresSafeArea 无双倍/负占位。

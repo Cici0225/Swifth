@@ -145,16 +145,38 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
             }
             .frame(width: width, height: m.expandedHeight)
             .background(alignment: .top) {
+                // 状态栏沉浸（批次9）：旧底衬从安全区顶开始，
+                // 状态栏下形成灰色横带硬边。新底衬向上延伸
+                // 覆盖状态栏区（offset -safeTop），mask 顶部
+                // 透明渐入、中段实、底部渐出，内容滚到状态栏
+                // 下时玻璃模糊连续、无横带。配合内容区
+                // scrollEdgeEffectStyle(.soft, for: .top)。
+                let safeTop = geo.safeAreaInsets.top
+                let backdropHeight = compact
+                    ? m.topPadding + m.controlHeight + 10
+                    : m.expandedHeight
+                let totalHeight = safeTop + backdropHeight
                 Rectangle()
                     .fill(.ultraThinMaterial)
-                    .frame(height: compact
-                           ? m.topPadding + m.controlHeight + 10
-                           : m.expandedHeight)
+                    .frame(height: totalHeight)
                     .mask {
                         LinearGradient(
-                            colors: [.black, .black, .clear],
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black.opacity(0.55),
+                                      location: totalHeight > 0
+                                          ? safeTop / totalHeight : 0),
+                                .init(color: .black,
+                                      location: totalHeight > 0
+                                          ? min((safeTop + 24)
+                                                / totalHeight, 0.85)
+                                          : 0.5),
+                                .init(color: .black, location: 0.82),
+                                .init(color: .clear, location: 1),
+                            ],
                             startPoint: .top, endPoint: .bottom)
                     }
+                    .offset(y: -safeTop)
                     .allowsHitTesting(false)
             }
             .animation(ModuleTopBarMetrics.spring, value: compact)
@@ -174,6 +196,11 @@ extension View {
         self
             .contentMargins(.top, ModuleTopBarMetrics.expandedHeight,
                             for: .scrollContent)
+            // 顶部滚动边缘系统渐变模糊（iOS 26），与顶栏底衬
+            // 渐变叠加保状态栏沉浸；内容本身 ignoresSafeArea
+            // (.top) 在各页面/统一流内处理，overlay 不忽略
+            // 安全区，顶栏控件不进状态栏区。
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .overlay(alignment: .top) {
                 ModuleTopBar(title: title, compact: state.compact,
                              capsule: capsule, circleButton: circleButton)

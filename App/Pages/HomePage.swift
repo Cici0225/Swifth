@@ -54,6 +54,7 @@ struct HomePage: View {
     @State private var selectedTab: PlatformTab = .aggregate
     @State private var pageProgress: CGFloat = 0
     @State private var scrollTarget: Int? = nil
+    @State private var showingAggregateSwitch = false
 
     private var source: AggregateFeedSource {
         AggregateFeedSource(providers: [
@@ -79,20 +80,25 @@ struct HomePage: View {
                     progress: pageProgress
                 ) { scrollTarget = $0 }
             } circleButton: {
-                Menu {
-                    ForEach(PlatformTab.allCases, id: \.self) { tab in
-                        Button {
-                            selectedTab = tab
-                        } label: {
-                            Label(tab.rawValue,
-                                  systemImage: selectedTab == tab
-                                      ? "checkmark" : "circle")
-                        }
-                    }
-                } label: {
+                // 不用 Menu：Menu label + glassEffect 在真机截图中
+                // 右侧圆形胶囊缺失；改普通 Button（与其余三模块
+                // 同构）+ confirmationDialog 选聚合来源。
+                Button { showingAggregateSwitch = true } label: {
                     TopBarCircleIcon(systemName: "square.grid.2x2")
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("聚合切换，当前\(selectedTab.rawValue)")
+            }
+            .confirmationDialog("聚合切换",
+                                isPresented: $showingAggregateSwitch,
+                                titleVisibility: .visible) {
+                ForEach(PlatformTab.allCases, id: \.self) { tab in
+                    Button(selectedTab == tab
+                           ? "\(tab.rawValue) ✓" : tab.rawValue) {
+                        selectedTab = tab
+                    }
+                }
+                Button("取消", role: .cancel) {}
             }
         }
     }

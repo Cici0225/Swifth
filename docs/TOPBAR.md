@@ -51,3 +51,16 @@ TopBarSegmentedCapsule 玻璃 thumb；点按标签滚页。纵向信息流页内
 4. 我的页 List onScrollGeometryChange 归一 offset 基准。
 5. Dynamic Type 大字号下标题 scale 与胶囊最小宽。
 6. Reduce Motion 未接（弹簧落位应跳变），后续补。
+
+## 2026-12-24 批次8 修订
+
+- 左侧汉字两态放大：展开 40pt（标题行高 44→52，expandedHeight
+  随之 +8），合并 scale 到 32pt、44 高行内垂直居中，字高与同排
+  44 控件匹配；compactTitleWidth 48→68（两汉字 32pt），合并态
+  胶囊相应变窄，四模块仍等宽。
+- 4 模块右侧圆形胶囊补齐：首页聚合切换弃 Menu（label+glassEffect
+  真机缺失）改普通 Button + confirmationDialog，与关注私信/
+  我的设置/搜索平台筛选同构；ModuleTopBar 圆钮加 ultraThinMaterial
+  圆底 + clipShape 保底可见。
+- 保留小白修复 6721568：泛型 Capsule→CapsuleContent，避免与
+  SwiftUI Capsule 形状冲突，未回退。

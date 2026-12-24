@@ -16,14 +16,18 @@ enum ModuleTopBarMetrics {
     static let controlHeight: CGFloat = 44
     static let circleDiameter: CGFloat = 44
     static let spacing: CGFloat = 12
-    static let titleRowHeight: CGFloat = 44
+    static let titleRowHeight: CGFloat = 52
+    /// 展开大字 / 合并小字字号（两态都放大；合并 32pt 两汉字
+    /// 在 44 高行内居中，字高与同排 44 控件匹配）。
+    static let expandedTitleFontSize: CGFloat = 40
+    static let compactTitleFontSize: CGFloat = 32
     static let rowSpacing: CGFloat = 8
     static let topPadding: CGFloat = 4
     /// 内容区顶部恒定占位（展开高），四模块一致。
     static let expandedHeight: CGFloat =
         topPadding + titleRowHeight + rowSpacing + controlHeight + 8
     /// 合并态标题占宽（两汉字小字），四模块同值保胶囊等宽。
-    static let compactTitleWidth: CGFloat = 48
+    static let compactTitleWidth: CGFloat = 68
     static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 }
 
@@ -98,12 +102,21 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
 
                 // 标题：大字 scale 收缩为小字，左对齐锚点。
                 Text(title)
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.system(size: m.expandedTitleFontSize,
+                                  weight: .bold))
                     .lineLimit(1)
-                    .scaleEffect(compact ? 20.0 / 34.0 : 1, anchor: .leading)
-                    .frame(width: 76, height: m.titleRowHeight,
+                    .fixedSize()
+                    .scaleEffect(compact
+                                 ? m.compactTitleFontSize
+                                     / m.expandedTitleFontSize : 1,
+                                 anchor: .leading)
+                    .frame(width: 88, height: m.titleRowHeight,
                            alignment: .leading)
-                    .offset(x: m.horizontalPadding, y: m.topPadding)
+                    .offset(x: m.horizontalPadding,
+                            y: compact
+                                ? m.topPadding
+                                    - (m.titleRowHeight - m.controlHeight) / 2
+                                : m.topPadding)
                     .accessibilityAddTraits(.isHeader)
 
                 GlassEffectContainer(spacing: m.spacing) {
@@ -120,7 +133,10 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
                     circleButton()
                         .frame(width: m.circleDiameter,
                                height: m.circleDiameter)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .clipShape(Circle())
                         .glassEffect(.regular.interactive(), in: Circle())
+                        .contentShape(Circle())
                         .glassEffectID("topBarCircle", in: glassNamespace)
                         .offset(x: width - m.horizontalPadding
                                     - m.circleDiameter,

@@ -1,87 +1,158 @@
 import SwiftUI
 
-// 首页：顶栏三段式 + 统一列表。聚合/平台切换经 PlatformTab，
-// 数据源批次1为占位 provider，批次2-4 逐个替换注册。
+// 四模块页面（2026-12-24 顶栏新方案）：首页/关注/我的/搜索顶栏一致，
+// 见 ShellTopBar.swift 与 docs/TOPBAR.md。信息流/详情统一层不动，
+// 发布功能已砍。provider 注册恢复批次4 真实实现（批次1b 曾覆盖回占位）。
+
+// MARK: - 横向 paging 容器（胶囊跟手切换）
+
+/// 两页横向 paging，progress 0...1 跟手驱动顶栏胶囊 thumb，
+/// 点按胶囊经 scrollTarget 滚页。纵向信息流在页内独立滚动。
+struct TopBarPagedContainer<First: View, Second: View>: View {
+    @Binding var progress: CGFloat
+    @Binding var scrollTarget: Int?
+    @ViewBuilder var first: () -> First
+    @ViewBuilder var second: () -> Second
+    @State private var positionID: Int? = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    first().frame(width: geo.size.width).id(0)
+                    second().frame(width: geo.size.width).id(1)
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $positionID)
+            .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.x + geometry.contentInsets.leading
+            } action: { _, offsetX in
+                guard geo.size.width > 0 else { return }
+                progress = min(max(offsetX / geo.size.width, 0), 1)
+            }
+            .onChange(of: scrollTarget) { _, target in
+                guard let target else { return }
+                withAnimation(ModuleTopBarMetrics.spring) {
+                    positionID = target
+                }
+                scrollTarget = nil
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+    }
+}
+
+// MARK: - 首页
 
 struct HomePage: View {
-    @State private var query = ""
+    // 顶栏：大字「首页」+ 胶囊推荐/关注跟手切换 + 右聚合切换。
+    // 不要搜索框，无发布 + 号。
+    @State private var topBar = ModuleTopBarState()
     @State private var selectedTab: PlatformTab = .aggregate
-    @State private var mode: FeedMode = .recommend
+    @State private var pageProgress: CGFloat = 0
+    @State private var scrollTarget: Int? = nil
 
     private var source: AggregateFeedSource {
         AggregateFeedSource(providers: [
-            .weibo: PlaceholderProvider(platform: .weibo),
-            .tieba: PlaceholderProvider(platform: .tieba),
-            .zhihu: PlaceholderProvider(platform: .zhihu),
-            .x: PlaceholderProvider(platform: .x),
+            .weibo: WeiboProvider(),
+            .tieba: TiebaProvider(),
+            .zhihu: ZhihuProvider(),
+            .x: XProvider(),
         ])
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("模式", selection: $mode) {
-                    ForEach(FeedMode.allCases, id: \.self) { item in
-                        Text(item.label).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-
-                UnifiedFeedView(model: UnifiedFeedModel { [source, selectedTab, mode] in
-                    if let platform = selectedTab.platform,
-                       let provider = source.providers[platform] {
-                        return (try? await provider.feed(mode: mode, cursor: nil))
-                            ?? FeedPage(degradedNote: "\(platform.rawValue)加载失败")
-                    }
-                    return await source.feed(mode: mode)
-                })
-                .id("\(selectedTab.rawValue)-\(mode.rawValue)")
+            TopBarPagedContainer(progress: $pageProgress,
+                                 scrollTarget: $scrollTarget) {
+                feed(mode: .recommend)
+            } second: {
+                feed(mode: .following)
             }
-            .modifier(ShellTopBar(query: $query, selectedTab: $selectedTab))
+            .moduleTopBar(title: "首页", state: topBar) {
+                TopBarSegmentedCapsule(
+                    labels: [FeedMode.recommend.label,
+                             FeedMode.following.label],
+                    progress: pageProgress
+                ) { scrollTarget = $0 }
+            } circleButton: {
+                Menu {
+                    ForEach(PlatformTab.allCases, id: \.self) { tab in
+                        Button {
+                            selectedTab = tab
+                        } label: {
+                            Label(tab.rawValue,
+                                  systemImage: selectedTab == tab
+                                      ? "checkmark" : "circle")
+                        }
+                    }
+                } label: {
+                    TopBarCircleIcon(systemName: "square.grid.2x2")
+                }
+                .accessibilityLabel("聚合切换，当前\(selectedTab.rawValue)")
+            }
         }
+    }
+
+    private func feed(mode: FeedMode) -> some View {
+        UnifiedFeedView(
+            model: UnifiedFeedModel { [source, selectedTab, mode] in
+                if let platform = selectedTab.platform,
+                   let provider = source.providers[platform] {
+                    return (try? await provider.feed(mode: mode, cursor: nil))
+                        ?? FeedPage(degradedNote: "\(platform.rawValue)加载失败")
+                }
+                return await source.feed(mode: mode)
+            },
+            onScrollOffset: { topBar.handleScroll(offset: $0) }
+        )
+        .id("\(selectedTab.rawValue)-\(mode.rawValue)")
     }
 }
 
+// MARK: - 关注
+
 struct FollowingPage: View {
-    // 对照旧 UnifiedFollowingView：左「关注」/ 中页内搜索假入口
-    // 「搜索吧和话题」点开弹框过滤关注吧与本地话题、不跳搜索 tab /
-    // 右私信圆钮 envelope。批次1 弹框内容占位，批次2 接关注吧/话题。
+    // 胶囊搜索框「搜索贴吧和话题」只搜已关注吧和话题（弹框过滤，
+    // 不跳搜索 tab），右侧私信圆钮。
+    @State private var topBar = ModuleTopBarState()
     @State private var showingLocalSearch = false
     @State private var showingPrivateMessages = false
     @State private var localQuery = ""
 
     var body: some View {
         NavigationStack {
-            UnifiedFeedView(model: UnifiedFeedModel {
-                FeedPage(degradedNote: "关注流批次接入中")
-            })
-            .navigationTitle("关注")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    ShellTopBarSearchEntry(placeholder: "搜索吧和话题") {
-                        showingLocalSearch = true
-                    }
-                    .accessibilityLabel("搜索关注的吧和话题")
+            UnifiedFeedView(
+                model: UnifiedFeedModel {
+                    FeedPage(degradedNote: "关注流批次接入中")
+                },
+                onScrollOffset: { topBar.handleScroll(offset: $0) }
+            )
+            .moduleTopBar(title: "关注", state: topBar) {
+                TopBarSearchEntryCapsule(placeholder: "搜索贴吧和话题") {
+                    showingLocalSearch = true
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingPrivateMessages = true } label: {
-                        ShellTopBarCircleIcon(systemName: "envelope")
-                    }
-                    .accessibilityLabel("私信")
+                .accessibilityLabel("搜索已关注的吧和话题")
+            } circleButton: {
+                Button { showingPrivateMessages = true } label: {
+                    TopBarCircleIcon(systemName: "envelope")
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("私信")
             }
             .sheet(isPresented: $showingLocalSearch) {
                 NavigationStack {
-                    UnifiedEmptyState(title: "搜索吧和话题",
+                    UnifiedEmptyState(title: "搜索贴吧和话题",
                                       systemImage: "magnifyingglass",
-                                      message: "关注吧与本地话题过滤批次接入中")
+                                      message: "已关注吧与话题过滤批次接入中")
                         .toolbar {
                             ToolbarItem(placement: .principal) {
-                                ShellTopBarSearchField(placeholder: "搜索吧和话题",
-                                                       text: $localQuery)
+                                ShellTopBarSearchField(
+                                    placeholder: "搜索贴吧和话题",
+                                    text: $localQuery)
                             }
                         }
                         .navigationBarTitleDisplayMode(.inline)
@@ -95,20 +166,30 @@ struct FollowingPage: View {
     }
 }
 
+// MARK: - 我的
+
 struct MyPage: View {
-    // 对照旧 MyPageView：左「我的」/ 中真搜索框 placeholder「搜索」
-    // 输入即时过滤账号行与入口行（matches: 空=全部，localizedCase-
-    // InsensitiveContains）/ 右齿轮圆钮进设置。Swifth 保留原生大标题，
-    // 居中搜索框在 toolbar .principal 与大标题共存。
-    @State private var myQuery = ""
+    // 胶囊搜索框「搜索设置项」只搜设置项（即时过滤设置列表，
+    // 账号区不受影响），右侧设置圆钮。
+    @State private var topBar = ModuleTopBarState()
+    @State private var settingsQuery = ""
     @State private var showingSettings = false
 
-    private var query: String {
-        myQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    private func matches(_ texts: String...) -> Bool {
-        query.isEmpty || texts.contains {
-            $0.localizedCaseInsensitiveContains(query)
+    private static let settingItems: [(title: String, icon: String)] = [
+        ("账号与数据", "person.crop.circle"),
+        ("外观", "paintbrush"),
+        ("通知", "bell"),
+        ("隐私", "lock"),
+        ("离线缓存", "arrow.down.doc"),
+        ("关于", "info.circle"),
+    ]
+
+    private var filteredSettings: [(title: String, icon: String)] {
+        let query = settingsQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return Self.settingItems }
+        return Self.settingItems.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -116,49 +197,39 @@ struct MyPage: View {
         NavigationStack {
             List {
                 Section("账号") {
-                    ForEach([UnifiedPlatform.weibo, .tieba, .zhihu, .x]
-                        .filter { matches($0.rawValue) }, id: \.self) { platform in
+                    ForEach([UnifiedPlatform.weibo, .tieba, .zhihu, .x],
+                            id: \.self) { platform in
                         HStack {
                             Text(platform.rawValue)
                             Spacer()
                             Text("未登录").foregroundStyle(.secondary)
                         }
                     }
-                    if matches("添加账号") {
-                        Label("添加账号", systemImage: "plus.circle")
-                    }
                 }
-                Section {
-                    if matches("关注用户") {
-                        Label("关注用户", systemImage: "person.2")
+                Section("设置") {
+                    if filteredSettings.isEmpty {
+                        Text("没有匹配的设置项")
+                            .foregroundStyle(.secondary)
                     }
-                    if matches("浏览历史") {
-                        Label("浏览历史", systemImage: "clock.arrow.circlepath")
+                    ForEach(filteredSettings, id: \.title) { item in
+                        Label(item.title, systemImage: item.icon)
                     }
-                    if matches("我的收藏", "收藏") {
-                        Label("我的收藏", systemImage: "star")
-                    }
-                    if matches("离线缓存", "本地保存") {
-                        Label("离线缓存", systemImage: "arrow.down.doc")
-                    }
-                }
-                Section {
-                    Text("账号管理在设置「账号与数据」")
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("我的")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    ShellTopBarSearchField(placeholder: "搜索", text: $myQuery)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offset in
+                topBar.handleScroll(offset: offset)
+            }
+            .moduleTopBar(title: "我的", state: topBar) {
+                TopBarSearchFieldCapsule(placeholder: "搜索设置项",
+                                         text: $settingsQuery)
+            } circleButton: {
+                Button { showingSettings = true } label: {
+                    TopBarCircleIcon(systemName: "gearshape")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingSettings = true } label: {
-                        ShellTopBarCircleIcon(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("设置")
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("设置")
             }
             .sheet(isPresented: $showingSettings) {
                 UnifiedEmptyState(title: "设置", systemImage: "gearshape",
@@ -168,14 +239,52 @@ struct MyPage: View {
     }
 }
 
+// MARK: - 搜索
+
 struct SearchPage: View {
-    @State private var query = ""
+    // 胶囊热榜/话题横向滑动跟手切换，顶部工具栏没有搜索栏；
+    // 底栏 search role 点击效果保持现状（ShellRootView 不动）。
+    // 右侧圆形为四平台勾选入口（占位），保四模块等宽一致。
+    @State private var topBar = ModuleTopBarState()
+    @State private var pageProgress: CGFloat = 0
+    @State private var scrollTarget: Int? = nil
+    @State private var showingPlatformFilter = false
+
     var body: some View {
         NavigationStack {
-            UnifiedEmptyState(title: "搜索", systemImage: "magnifyingglass",
-                              message: "四平台勾选搜索批次接入中")
-                .searchable(text: $query, prompt: "搜索")
-                .navigationTitle("搜索")
+            TopBarPagedContainer(progress: $pageProgress,
+                                 scrollTarget: $scrollTarget) {
+                UnifiedFeedView(
+                    model: UnifiedFeedModel {
+                        FeedPage(degradedNote: "热榜批次接入中")
+                    },
+                    onScrollOffset: { topBar.handleScroll(offset: $0) }
+                )
+            } second: {
+                UnifiedFeedView(
+                    model: UnifiedFeedModel {
+                        FeedPage(degradedNote: "话题批次接入中")
+                    },
+                    onScrollOffset: { topBar.handleScroll(offset: $0) }
+                )
+            }
+            .moduleTopBar(title: "搜索", state: topBar) {
+                TopBarSegmentedCapsule(labels: ["热榜", "话题"],
+                                       progress: pageProgress) {
+                    scrollTarget = $0
+                }
+            } circleButton: {
+                Button { showingPlatformFilter = true } label: {
+                    TopBarCircleIcon(systemName: "line.3.horizontal.decrease")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("平台筛选")
+            }
+            .sheet(isPresented: $showingPlatformFilter) {
+                UnifiedEmptyState(title: "平台筛选",
+                                  systemImage: "line.3.horizontal.decrease",
+                                  message: "四平台勾选批次接入中")
+            }
         }
     }
 }

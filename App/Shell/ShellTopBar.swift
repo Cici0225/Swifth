@@ -1,87 +1,294 @@
 import SwiftUI
 
-// 首页顶栏三段式（2026-12-24 排版）：左文字「首页」、中间搜索框、
-// 右聚合切换按钮。首页无搜索栏收缩动效（不应用 PiliPlus 动效），
-// 无发布 + 号。原生 toolbar 承载，玻璃材质系统提供。
+// 四模块统一顶栏（2026-12-24 新方案，琦琦确认）：
+// 首页/关注/我的/搜索一致。展开两栏：第一行左侧大字标题无其他，
+// 第二行工具栏长条胶囊 + 右侧圆形，四模块等宽（同一公式）。
+// 上滑：大字收缩小字，长条收缩上移合并一栏（左汉字中长条右圆形）；
+// 下滑恢复两栏。单一 compact 态，方向累计 12px 翻转 + 弹簧落位，
+// 与底栏 tabBarMinimizeBehavior(.onScrollDown) 同语义近似同步
+// （系统 minimize 无 progress 回调，不能逐帧锁相，见 docs/TOPBAR.md）。
+// 占位恒定：内容区 contentMargins 顶部恒定 expandedHeight，顶栏
+// overlay 在其上，合并时内容从顶栏下方透出滚动，断反馈环。
+// 胶囊/圆形同一 GlassEffectContainer + glassEffectID morph。
 
-struct ShellTopBar: ViewModifier {
-    @Binding var query: String
-    @Binding var selectedTab: PlatformTab
-    var onSearchSubmit: () -> Void = {}
+enum ModuleTopBarMetrics {
+    static let horizontalPadding: CGFloat = 16
+    static let controlHeight: CGFloat = 44
+    static let circleDiameter: CGFloat = 44
+    static let spacing: CGFloat = 12
+    static let titleRowHeight: CGFloat = 44
+    static let rowSpacing: CGFloat = 8
+    static let topPadding: CGFloat = 4
+    /// 内容区顶部恒定占位（展开高），四模块一致。
+    static let expandedHeight: CGFloat =
+        topPadding + titleRowHeight + rowSpacing + controlHeight + 8
+    /// 合并态标题占宽（两汉字小字），四模块同值保胶囊等宽。
+    static let compactTitleWidth: CGFloat = 48
+    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
+}
 
-    func body(content: Content) -> some View {
-        content.toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Text("首页").font(.title3.weight(.bold))
-            }
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索", text: $query)
-                        .textFieldStyle(.plain)
-                        .submitLabel(.search)
-                        .onSubmit(onSearchSubmit)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .glassEffect(.regular, in: Capsule())
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    ForEach(PlatformTab.allCases, id: \.self) { tab in
-                        Button {
-                            selectedTab = tab
-                        } label: {
-                            Label(tab.rawValue,
-                                  systemImage: selectedTab == tab ? "checkmark" : "circle")
-                        }
-                    }
-                } label: {
-                    Label(selectedTab.rawValue, systemImage: "square.grid.2x2")
-                        .font(.footnote.weight(.semibold))
-                }
-                .buttonStyle(.glass)
-            }
+/// 方向累计翻转器：累计同向位移 12px 翻转 compact，
+/// 顶部（offset ≤ 12）强制展开，>160px 跳变忽略（切页/回弹）。
+struct TopBarScrollTracker {
+    private(set) var compact = false
+    private var accumulated: CGFloat = 0
+    private var lastOffset: CGFloat? = nil
+
+    mutating func update(offset: CGFloat) {
+        defer { lastOffset = offset }
+        guard let last = lastOffset else { return }
+        if offset <= 12 {
+            compact = false
+            accumulated = 0
+            return
         }
-        .navigationBarTitleDisplayMode(.inline)
+        let delta = offset - last
+        guard abs(delta) <= 160 else { return }
+        if (delta > 0) != (accumulated > 0) { accumulated = 0 }
+        accumulated += delta
+        if accumulated >= 12 {
+            compact = true
+            accumulated = 0
+        } else if accumulated <= -12 {
+            compact = false
+            accumulated = 0
+        }
     }
 }
 
+/// 页面级顶栏状态：页面持有，内容滚动回调喂入，顶栏读 compact。
+@MainActor
+@Observable
+final class ModuleTopBarState {
+    private var tracker = TopBarScrollTracker()
+    var compact: Bool { tracker.compact }
 
-// MARK: - 我的/关注页居中搜索框（对照旧 Swift ShellTopBar.swift）
-// 旧实现证据：四页统一三段式，左无胶囊粗体页名（20pt bold）/
-// 中搜索框填满剩余空间（centerAbsolutely=false，HStack spacing 12，
-// 左右 fixedSize）/ 右 40pt 玻璃圆钮；顶栏高 48、控件高 40、
-// 水平边距 16。搜索框统一形态 ShellTopBarSearchField：未聚焦扁平灰
-// 胶囊（secondarySystemBackground）+ magnifyingglass + 占位词，
-// 聚焦切原生 glassEffect(.regular.interactive())，GlassEffectContainer
-// 内 glassEffectID("searchField"/"searchClose") morph 出右侧独立圆形
-// ×（清空+收键盘），spring(response:0.38,dampingFraction:0.82)；
-// 有文字时框内 xmark.circle.fill 清空。关注页用假入口
-// ShellTopBarSearchEntry（.glass 胶囊按钮）点开弹框，不跳搜索 tab。
-// Swifth 适配：首页三段式不变（上方 ShellTopBar）；我的页保留原生
-// 大标题（navigationTitle + .large），居中搜索框放 toolbar
-// .principal、右齿轮圆钮 .topBarTrailing，与大标题上下共存；
-// 关注页同理左标题由 navigationTitle 承载、中假搜索入口、右私信圆钮。
+    func handleScroll(offset: CGFloat) {
+        let before = tracker.compact
+        tracker.update(offset: offset)
+        if tracker.compact != before {
+            withAnimation(ModuleTopBarMetrics.spring) {}
+        }
+    }
+}
+
+struct ModuleTopBar<Capsule: View, CircleButton: View>: View {
+    let title: String
+    let compact: Bool
+    @ViewBuilder var capsule: () -> Capsule
+    @ViewBuilder var circleButton: () -> CircleButton
+    @Namespace private var glassNamespace
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let m = ModuleTopBarMetrics.self
+            let expandedCapsuleWidth = width - m.horizontalPadding * 2
+                - m.circleDiameter - m.spacing
+            let compactCapsuleX = m.horizontalPadding
+                + m.compactTitleWidth + m.spacing
+            let compactCapsuleWidth = width - compactCapsuleX
+                - m.horizontalPadding - m.circleDiameter - m.spacing
+            let capsuleY = compact
+                ? m.topPadding
+                : m.topPadding + m.titleRowHeight + m.rowSpacing
+
+            ZStack(alignment: .topLeading) {
+                Color.clear.allowsHitTesting(false)
+
+                // 标题：大字 scale 收缩为小字，左对齐锚点。
+                Text(title)
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                    .scaleEffect(compact ? 20.0 / 34.0 : 1, anchor: .leading)
+                    .frame(width: 76, height: m.titleRowHeight,
+                           alignment: .leading)
+                    .offset(x: m.horizontalPadding, y: m.topPadding)
+                    .accessibilityAddTraits(.isHeader)
+
+                GlassEffectContainer(spacing: m.spacing) {
+                    capsule()
+                        .frame(width: compact ? compactCapsuleWidth
+                                              : expandedCapsuleWidth,
+                               height: m.controlHeight)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffectID("topBarCapsule", in: glassNamespace)
+                        .offset(x: compact ? compactCapsuleX
+                                           : m.horizontalPadding,
+                                y: capsuleY)
+
+                    circleButton()
+                        .frame(width: m.circleDiameter,
+                               height: m.circleDiameter)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffectID("topBarCircle", in: glassNamespace)
+                        .offset(x: width - m.horizontalPadding
+                                    - m.circleDiameter,
+                                y: capsuleY)
+                }
+            }
+            .frame(width: width, height: m.expandedHeight)
+            .background(alignment: .top) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .frame(height: compact
+                           ? m.topPadding + m.controlHeight + 10
+                           : m.expandedHeight)
+                    .mask {
+                        LinearGradient(
+                            colors: [.black, .black, .clear],
+                            startPoint: .top, endPoint: .bottom)
+                    }
+                    .allowsHitTesting(false)
+            }
+            .animation(ModuleTopBarMetrics.spring, value: compact)
+        }
+        .frame(height: ModuleTopBarMetrics.expandedHeight)
+    }
+}
+
+extension View {
+    /// 挂四模块统一顶栏：内容顶部占位恒定，顶栏 overlay。
+    func moduleTopBar<Capsule: View, CircleButton: View>(
+        title: String,
+        state: ModuleTopBarState,
+        @ViewBuilder capsule: @escaping () -> Capsule,
+        @ViewBuilder circleButton: @escaping () -> CircleButton
+    ) -> some View {
+        self
+            .contentMargins(.top, ModuleTopBarMetrics.expandedHeight,
+                            for: .scrollContent)
+            .overlay(alignment: .top) {
+                ModuleTopBar(title: title, compact: state.compact,
+                             capsule: capsule, circleButton: circleButton)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+// MARK: - 胶囊内容：跟手分段（首页推荐/关注、搜索热榜/话题）
+
+/// 等宽两段 + 玻璃 thumb，progress 由内容横向 paging 跟手驱动，
+/// 点按经 onSelect 滚到对应页。thumb 与标签分离，拖动零文本成本。
+struct TopBarSegmentedCapsule: View {
+    let labels: [String]
+    /// 0...1 跟手进度（0=第一段，1=第二段）。
+    let progress: CGFloat
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let segmentWidth = (geo.size.width - 8) / CGFloat(labels.count)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: segmentWidth,
+                           height: ModuleTopBarMetrics.controlHeight - 8)
+                    .offset(x: 4 + progress * segmentWidth)
+                HStack(spacing: 0) {
+                    ForEach(Array(labels.enumerated()), id: \.offset) {
+                        index, label in
+                        Button { onSelect(index) } label: {
+                            Text(label)
+                                .font(.subheadline.weight(
+                                    isSelected(index) ? .semibold : .regular))
+                                .foregroundStyle(isSelected(index)
+                                                 ? .primary : .secondary)
+                                .frame(width: segmentWidth,
+                                       height: ModuleTopBarMetrics
+                                           .controlHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected(index)
+                                                ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func isSelected(_ index: Int) -> Bool {
+        Int(progress.rounded()) == index
+    }
+}
+
+// MARK: - 胶囊内容：搜索框（关注/我的）与搜索入口
+
+struct TopBarSearchFieldCapsule: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(focused ? .primary : .secondary)
+            TextField(placeholder, text: $text)
+                .font(.subheadline)
+                .submitLabel(.search)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .focused($focused)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: ModuleTopBarMetrics.controlHeight)
+        .contentShape(Capsule())
+    }
+}
+
+struct TopBarSearchEntryCapsule: View {
+    let placeholder: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(placeholder)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: ModuleTopBarMetrics.controlHeight)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct TopBarCircleIcon: View {
+    let systemName: String
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .frame(width: ModuleTopBarMetrics.circleDiameter,
+                   height: ModuleTopBarMetrics.circleDiameter)
+            .contentShape(Circle())
+    }
+}
+
+// MARK: - 弹框内搜索框（沿用批次1b 形态）
 
 enum ShellTopBarMetrics {
     static let height: CGFloat = 48
     static let controlHeight: CGFloat = 40
     static let horizontalPadding: CGFloat = 16
     static let titleFont = Font.system(size: 20, weight: .bold)
-}
-
-struct ShellTopBarCircleIcon: View {
-    let systemName: String
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.body.weight(.semibold))
-            .foregroundStyle(.primary)
-            .frame(width: ShellTopBarMetrics.controlHeight,
-                   height: ShellTopBarMetrics.controlHeight)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .contentShape(Circle())
-    }
 }
 
 struct ShellTopBarSearchField: View {
@@ -144,27 +351,5 @@ struct ShellTopBarSearchField: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .accessibilityLabel("关闭搜索")
-    }
-}
-
-struct ShellTopBarSearchEntry: View {
-    let placeholder: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text(placeholder)
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .frame(minWidth: 180, maxWidth: 320)
-            .frame(height: ShellTopBarMetrics.controlHeight)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.capsule)
     }
 }

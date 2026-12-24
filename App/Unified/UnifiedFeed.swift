@@ -29,6 +29,9 @@ final class UnifiedFeedModel {
 
 struct UnifiedFeedView: View {
     @State var model: UnifiedFeedModel
+    /// 纵向滚动归一 offset 回调（0=顶部），供顶栏 compact 方向累计；
+    /// 统一层 UI 不变，仅透出滚动量。
+    var onScrollOffset: ((CGFloat) -> Void)? = nil
     @Namespace private var transitionNamespace
 
     var body: some View {
@@ -53,6 +56,11 @@ struct UnifiedFeedView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top
+        } action: { _, offset in
+            onScrollOffset?(offset)
         }
         .refreshable { await model.refresh() }
         .task { if model.posts.isEmpty { await model.refresh() } }

@@ -6,3 +6,4 @@
 - 结论：runner 容量问题，非代码问题；run23 的 Swift6 并发修复尚未被 CI 验证。
 - 本文件提交用于重新触发 CI 验证同一代码。
 - run #33（commit `dfa41a8`，batch16）：排队超 15 分钟未见接走，重触发 CI 验证同一代码。
+- run #36（commit `d81784b`，https://github.com/Cici0225/Swifth/actions/runs/51603982513）：排队约 15 分钟未被 hosted runner 接走（The job was not acquired by Runner of type hosted），非编译错误、无 artifacts；ci-retry 重触发 CI 验证同一代码（run35 guard/MainActor 修复）。

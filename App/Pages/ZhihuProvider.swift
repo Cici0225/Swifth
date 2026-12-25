@@ -70,6 +70,18 @@ struct ZhihuProvider: PlatformContentProvider {
             nextCursor: page.hasMore ? page.nextCursor : nil)
     }
 
+    /// batch18（反馈14）：热门走 hot 接口；默认/最新合并为非 hot。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?,
+                      sort: UnifiedCommentSort) async throws -> CommentsPage
+    {
+        let page = try await service.comments(
+            id: postID.rawID, cursor: cursor, hot: sort == .hot)
+        return CommentsPage(
+            comments: page.items.map(Self.unifiedComment),
+            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
+
     var supportsCommentLike: Bool { true }
     var supportsChildComments: Bool { true }
     func childComments(post: UnifiedPost, comment: UnifiedComment,

@@ -187,8 +187,25 @@ final class WeiboCoreGraph {
     }
 
     /// owner 为空/当前账号用主 api；其它未过期微博账号用隔离会话 api。
+    /// run47 微博错误2：owner 为空且主会话无 uid（游客推荐流
+    /// 进详情/评论、或未登录点赞等）时，主 api 没有登录态，
+    /// 旧行为直接返回主 api 打 weibo.com/ajax/*，空/访客
+    /// cookie 易吃验证码/403 且文案被吞成 error 2。现明确抛
+    /// sessionExpired（出口 mapWeiboError 转 notLoggedIn，
+    /// UI 引导登录）；已登录路径（owner 为空+有 uid、owner
+    /// 为当前账号、owner 为隔离账号）行为不变。游客详情/
+    /// 评论若要免登录看，需另接 m.weibo.cn 游客端点，不在此
+    /// 冒充。注意：仅有隔离账号登录、主会话未登录时 owner
+    /// 为空同样抛错——旧行为拿无登录态主 api 本就打不通，
+    /// 调用方应透传 routeOwner 走隔离会话。
     func api(forOwner owner: String) throws -> WeiboAPI {
-        if owner.isEmpty || owner == session.state.uid.map({ "weibo:\($0)" }) {
+        if owner.isEmpty {
+            guard session.state.uid != nil else {
+                throw WeiboCoreError.sessionExpired
+            }
+            return api
+        }
+        if owner == session.state.uid.map({ "weibo:\($0)" }) {
             return api
         }
         guard let account = accounts.find(owner),
@@ -311,13 +328,20 @@ private final class ScopedSessionStorage: SessionStorage, Sendable {
 // MARK: - 错误映射与纯文本投影
 
 /// 内部 WeiboCoreError → 边界层公开 WeiboError；取消原样透传。
+/// run47 微博错误2：验证码/限流保留各自类别，不再与真网络/
+/// API 拒绝一起压进 .network，UI 才能区分安全验证/请求太
+/// 频繁并给对应入口。
 func mapWeiboError(_ error: Error) -> Error {
     if error is CancellationError { return error }
     if let core = error as? WeiboCoreError {
         switch core {
         case .sessionExpired: return WeiboError.notLoggedIn
         case .cancelled: return CancellationError()
-        case .captchaRequired, .rateLimited, .network, .api:
+        case .captchaRequired(let url):
+            return WeiboError.captchaRequired(url.absoluteString)
+        case .rateLimited:
+            return WeiboError.rateLimited(core.message)
+        case .network, .api:
             return WeiboError.network(core.message)
         }
     }

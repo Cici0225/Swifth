@@ -51,7 +51,14 @@ struct UnifiedCard: View {
                 isTogglingCollect: actions.isTogglingCollect)
         }
         .padding(14)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        // batch18（反馈18 A/B）：卡片改实色+细描边，玻璃只留
+        // 顶栏/底栏/悬浮栏，降快速滚动实时采样成本。
+        .background(Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        }
         .onChange(of: self.post) { _, fresh in
             actions.replacePost(fresh)
         }

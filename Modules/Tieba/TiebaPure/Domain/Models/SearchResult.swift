@@ -16,6 +16,11 @@ struct SearchResult: Identifiable, Equatable, Sendable {
     var forumID: Int64?
     var forumName: String
     var forumAvatarURL: URL?
+    /// run47 第12项：搜索接口 forum_info 只有 forum_name/
+    /// avatar，无成员/帖子数字段；字段先留位透传，现恒 nil
+    /// 不编造，服务端补字段时在 TiebaSearchAPI ForumDTO 填。
+    var forumMemberCount: Int? = nil
+    var forumThreadCount: Int? = nil
     var title: String
     var content: String
     var author: UserSummary
@@ -45,6 +50,8 @@ struct SearchResult: Identifiable, Equatable, Sendable {
             author: author,
             forumName: forumName,
             forumAvatarURL: forumAvatarURL,
+            forumMemberCount: forumMemberCount,
+            forumThreadCount: forumThreadCount,
             replyCount: replyCount,
             viewCount: 0,
             likeCount: likeCount,

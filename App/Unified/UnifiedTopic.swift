@@ -5,7 +5,7 @@ import SwiftUI
 struct UnifiedTopicPage: View {
     let platform: UnifiedPlatform
     let source: UnifiedSourceRef
-    @State var model: UnifiedFeedModel
+    let model: UnifiedFeedModel
 
     var body: some View {
         VStack(spacing: 0) {

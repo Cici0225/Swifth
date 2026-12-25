@@ -11,6 +11,10 @@ struct ThreadSummary: Identifiable, Equatable, Codable, Sendable {
     var author: UserSummary
     var forumName: String?
     var forumAvatarURL: URL?
+    /// run47 第12项：吧卡统计，源 forumInfo（SimpleForum）
+    /// memberNum/postNum；服务端未下发或为 0 时 nil，不编造。
+    var forumMemberCount: Int?
+    var forumThreadCount: Int?
     var replyCount: Int
     var viewCount: Int
     var likeCount: Int
@@ -30,6 +34,8 @@ struct ThreadSummary: Identifiable, Equatable, Codable, Sendable {
         author: UserSummary,
         forumName: String? = nil,
         forumAvatarURL: URL? = nil,
+        forumMemberCount: Int? = nil,
+        forumThreadCount: Int? = nil,
         replyCount: Int,
         viewCount: Int,
         likeCount: Int = 0,
@@ -48,6 +54,8 @@ struct ThreadSummary: Identifiable, Equatable, Codable, Sendable {
         self.author = author
         self.forumName = forumName
         self.forumAvatarURL = forumAvatarURL
+        self.forumMemberCount = forumMemberCount
+        self.forumThreadCount = forumThreadCount
         self.replyCount = replyCount
         self.viewCount = viewCount
         self.likeCount = likeCount
@@ -88,8 +96,8 @@ struct ThreadSummary: Identifiable, Equatable, Codable, Sendable {
             name: name,
             displayName: displayName,
             avatarURL: forumAvatarURL,
-            memberCount: 0,
-            threadCount: 0
+            memberCount: forumMemberCount ?? 0,
+            threadCount: forumThreadCount ?? 0
         )
     }
 

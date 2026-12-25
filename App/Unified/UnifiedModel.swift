@@ -238,6 +238,28 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
     }
 }
 
+/// batch18（反馈9）：详情路由值。整卡 .top、评论键 .comments，
+/// 详情首帧一次性滚到评论头。
+struct UnifiedPostRoute: Hashable, Sendable {
+    enum Anchor: Hashable, Sendable { case top, comments }
+    var post: UnifiedPost
+    var anchor: Anchor = .top
+}
+
+/// batch18（反馈14）：统一评论排序档位。平台接口不能区分的
+/// 档位由 Provider 如实映射/合并，不在 UI 假装。
+enum UnifiedCommentSort: String, CaseIterable, Hashable, Sendable {
+    case `default` = "默认"
+    case latest = "最新"
+    case hot = "热门"
+}
+
+extension UnifiedPost {
+    /// batch18（反馈18）：ForEach 身份含 routeOwner，与去重键一致，
+    /// 同帖不同 owner 不撞身份。
+    var feedIdentity: String { "\(id.key)|\(routeOwner)" }
+}
+
 struct UnifiedComment: Identifiable, Hashable, Sendable, Codable {
     let id: String
     var author: UnifiedAuthor

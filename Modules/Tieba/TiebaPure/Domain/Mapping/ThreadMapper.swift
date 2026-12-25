@@ -37,6 +37,13 @@ enum ThreadMapper {
             author: author,
             forumName: forumName,
             forumAvatarURL: proto.hasForumInfo ? TiebaURL.make(proto.forumInfo.avatar) : nil,
+            // run47 第12项：forumInfo 即 SimpleForum，自带
+            // memberNum/postNum（ForumMapper.fromProto 同源）；
+            // 0 视为未下发转 nil，不把占位当真实计数展示。
+            forumMemberCount: proto.hasForumInfo && proto.forumInfo.memberNum > 0
+                ? Int(proto.forumInfo.memberNum) : nil,
+            forumThreadCount: proto.hasForumInfo && proto.forumInfo.postNum > 0
+                ? Int(proto.forumInfo.postNum) : nil,
             replyCount: Int(proto.replyNum),
             viewCount: Int(proto.viewNum),
             likeCount: likeCount(from: proto),

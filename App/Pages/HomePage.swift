@@ -25,33 +25,47 @@ import TiebaModule
 /// 不抢纵滚与点按。
 struct TopBarModeContainer<First: View, Second: View>: View {
     @Binding var selection: Int
+    /// batch18（反馈19）：横向 paging 跟手进度 0...1，
+    /// 同源驱动顶栏 segmented thumb。
+    @Binding var progress: CGFloat
     @ViewBuilder var first: () -> First
     @ViewBuilder var second: () -> Second
+    @State private var scrollID: Int? = 0
 
     var body: some View {
-        Group {
-            if selection == 0 {
+        // 原生横向分页 ScrollView + paging 行为：拖动跟手、
+        // 松手吸附；系统滚动手势天然取消卡片点按，
+        // 横滑与点击互斥（反馈21，不再误进帖子）。
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
                 first()
-            } else {
+                    .containerRelativeFrame(.horizontal)
+                    .id(0)
                 second()
+                    .containerRelativeFrame(.horizontal)
+                    .id(1)
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $scrollID)
+        .scrollIndicators(.hidden)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            let width = max(geometry.containerSize.width, 1)
+            return min(1, max(0, geometry.contentOffset.x / width))
+        } action: { _, value in
+            progress = value
+        }
+        .onChange(of: scrollID) { _, id in
+            if let id, id != selection { selection = id }
+        }
+        .onChange(of: selection) { _, value in
+            if scrollID != value {
+                withAnimation(ModuleTopBarMetrics.spring) {
+                    scrollID = value
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 28)
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard abs(dx) > abs(dy) * 1.5 else { return }
-                    withAnimation(ModuleTopBarMetrics.spring) {
-                        if dx < -40 {
-                            selection = 1
-                        } else if dx > 40 {
-                            selection = 0
-                        }
-                    }
-                }
-        )
     }
 }
 
@@ -63,12 +77,14 @@ struct HomePage: View {
     @State private var topBar = ModuleTopBarState()
     @State private var selectedTab: PlatformTab = .aggregate
     @State private var modeSelection = 0
-    @State private var showingAggregateSwitch = false
-    /// 推荐/关注模型缓存：切模式只换渲染的流，已加载内容保留。
-    @State private var feedModels: [FeedMode: UnifiedFeedModel]
+    @State private var modeProgress: CGFloat = 0
+    /// batch18（反馈20）：模型按 tab 缓存、懒建；切 tab 在按钮内
+    /// 原子更新（先建模型再改 selectedTab），无中间帧错位，
+    /// 切回保留已加载内容不重拉。
+    @State private var modelsByTab: [PlatformTab: [FeedMode: UnifiedFeedModel]]
 
     init() {
-        _feedModels = State(initialValue: Self.makeModels(tab: .aggregate))
+        _modelsByTab = State(initialValue: [.aggregate: Self.makeModels(tab: .aggregate)])
     }
 
     private static func makeModels(
@@ -85,62 +101,77 @@ struct HomePage: View {
         ])
         return Dictionary(uniqueKeysWithValues: FeedMode.allCases.map {
             mode in
-            (mode, UnifiedFeedModel {
+            (mode, UnifiedFeedModel(loadPageWithCursor: { cursor in
                 if let platform = tab.platform,
                    let provider = source.providers[platform] {
-                    return (try? await provider.feed(mode: mode,
-                                                     cursor: nil))
-                        ?? FeedPage(degradedNote: "\(platform.rawValue)加载失败")
+                    do {
+                        var page = try await provider.feed(
+                            mode: mode, cursor: cursor)
+                        // 反馈20 防御层：单平台返回前按平台过滤。
+                        page.posts = page.posts.filter {
+                            $0.id.platform == platform
+                        }
+                        return page
+                    } catch {
+                        return FeedPage(
+                            degradedNote: "\(platform.rawValue)加载失败：\(UnifiedErrorMessage.text(for: error, platform: platform))")
+                    }
                 }
-                return await source.feed(mode: mode)
-            })
+                return await source.feed(mode: mode, cursor: cursor)
+            }))
         })
     }
 
     var body: some View {
         NavigationStack {
-            TopBarModeContainer(selection: $modeSelection) {
+            TopBarModeContainer(selection: $modeSelection,
+                                progress: $modeProgress) {
                 feed(mode: .recommend)
             } second: {
                 feed(mode: .following)
             }
-            .moduleTopBar(title: "首页", state: topBar) {
+            .moduleTopBar(title: "首页", state: topBar,
+                          circleUsesOwnStyle: true) {
                 TopBarSegmentedCapsule(
                     labels: [FeedMode.recommend.label,
                              FeedMode.following.label],
-                    progress: CGFloat(modeSelection)
+                    progress: modeProgress
                 ) { index in
                     withAnimation(ModuleTopBarMetrics.spring) {
                         modeSelection = index
                     }
                 }
             } circleButton: {
-                // 不用 Menu：Menu label + glassEffect 在真机截图中
-                // 右侧圆形胶囊缺失；改普通 Button（与其余三模块
-                // 同构）+ confirmationDialog 选聚合来源。
-                Button { showingAggregateSwitch = true } label: {
+                // batch18（反馈2）：系统 Menu 在圆钮下方展开，
+                // 不再 confirmationDialog 底部大 sheet；Menu 自带
+                // 玻璃圆钮样式（circleUsesOwnStyle），不进外加玻璃。
+                Menu {
+                    ForEach(PlatformTab.allCases, id: \.self) { tab in
+                        Button {
+                            selectTab(tab)
+                        } label: {
+                            if selectedTab == tab {
+                                Label(tab.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(tab.rawValue)
+                            }
+                        }
+                    }
+                } label: {
                     TopBarCircleIcon(systemName: "square.grid.2x2")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .menuOrder(.fixed)
                 .accessibilityLabel("聚合切换，当前\(selectedTab.rawValue)")
-            }
-            .confirmationDialog("聚合切换",
-                                isPresented: $showingAggregateSwitch,
-                                titleVisibility: .visible) {
-                ForEach(PlatformTab.allCases, id: \.self) { tab in
-                    Button(selectedTab == tab
-                           ? "\(tab.rawValue) ✓" : tab.rawValue) {
-                        selectedTab = tab
-                    }
-                }
-                Button("取消", role: .cancel) {}
             }
             .onChange(of: modeSelection) { _, _ in
                 topBar.reset()
             }
-            .onChange(of: selectedTab) { _, tab in
-                feedModels = Self.makeModels(tab: tab)
-                topBar.reset()
+            .onAppear {
+                if modelsByTab[selectedTab] == nil {
+                    modelsByTab[selectedTab] = Self.makeModels(tab: selectedTab)
+                }
             }
         }
     }
@@ -160,15 +191,24 @@ struct HomePage: View {
         }
     }
 
+    /// 反馈20：先确保目标 tab 模型存在，再原子切 selectedTab。
+    private func selectTab(_ tab: PlatformTab) {
+        if modelsByTab[tab] == nil {
+            modelsByTab[tab] = Self.makeModels(tab: tab)
+        }
+        selectedTab = tab
+        topBar.reset()
+    }
+
     private func feedList(mode: FeedMode) -> some View {
         UnifiedFeedView(
-            model: feedModels[mode]
+            model: modelsByTab[selectedTab]?[mode]
+                ?? Self.makeModels(tab: selectedTab)[mode]
                 ?? UnifiedFeedModel {
                     FeedPage(degradedNote: "加载失败")
                 },
             onScrollOffset: { topBar.handleScroll(offset: $0) }
         )
-        .id("\(selectedTab.rawValue)-\(mode.rawValue)")
     }
 }
 
@@ -449,10 +489,12 @@ struct SearchPage: View {
     @State private var topBar = ModuleTopBarState()
     @State private var modeSelection = 0
     @State private var showingPlatformFilter = false
+    @State private var modeProgress: CGFloat = 0
 
     var body: some View {
         NavigationStack {
-            TopBarModeContainer(selection: $modeSelection) {
+            TopBarModeContainer(selection: $modeSelection,
+                                progress: $modeProgress) {
                 UnifiedFeedView(
                     model: UnifiedFeedModel {
                         FeedPage(degradedNote: "热榜批次接入中")
@@ -469,7 +511,7 @@ struct SearchPage: View {
             }
             .moduleTopBar(title: "搜索", state: topBar) {
                 TopBarSegmentedCapsule(labels: ["热榜", "话题"],
-                                       progress: CGFloat(modeSelection)) {
+                                       progress: modeProgress) {
                     index in
                     withAnimation(ModuleTopBarMetrics.spring) {
                         modeSelection = index

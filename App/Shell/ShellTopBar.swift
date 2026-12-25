@@ -36,32 +36,28 @@ enum ModuleTopBarMetrics {
     static let spring = Animation.spring(response: 0.42, dampingFraction: 0.86)
 }
 
-/// 方向累计翻转器：累计同向位移 12px 翻转 compact，
-/// 顶部（offset ≤ 12）强制展开，>160px 跳变忽略（切页/回弹）。
+/// batch18（反馈4）：连续进度 0=展开 1=合并。滚动量直接驱动：
+/// 下滚 progress 增、上滚减（72pt 走满），顶部强制 0，
+/// >160px 跳变忽略（切页/回弹）。不再 Bool 二态翻转。
 struct TopBarScrollTracker {
-    private(set) var compact = false
-    private var accumulated: CGFloat = 0
+    private(set) var progress: CGFloat = 0
+    var compact: Bool { progress > 0.5 }
     private var lastOffset: CGFloat? = nil
 
     mutating func update(offset: CGFloat) {
         defer { lastOffset = offset }
         guard let last = lastOffset else { return }
         if offset <= 12 {
-            compact = false
-            accumulated = 0
+            progress = 0
             return
         }
         let delta = offset - last
         guard abs(delta) <= 160 else { return }
-        if (delta > 0) != (accumulated > 0) { accumulated = 0 }
-        accumulated += delta
-        if accumulated >= 12 {
-            compact = true
-            accumulated = 0
-        } else if accumulated <= -12 {
-            compact = false
-            accumulated = 0
-        }
+        progress = min(1, max(0, progress + delta / 72))
+    }
+
+    mutating func snap() {
+        progress = progress.rounded()
     }
 }
 
@@ -70,156 +66,132 @@ struct TopBarScrollTracker {
 @Observable
 final class ModuleTopBarState {
     private var tracker = TopBarScrollTracker()
+    private var snapTask: Task<Void, Never>?
+    var progress: CGFloat { tracker.progress }
     var compact: Bool { tracker.compact }
 
-    /// 切模式/回顶时复位展开态，避免新流顶部仍是合并顶栏。
     func reset() {
+        snapTask?.cancel()
         tracker = TopBarScrollTracker()
     }
 
     func handleScroll(offset: CGFloat) {
-        let before = tracker.compact
         tracker.update(offset: offset)
-        if tracker.compact != before {
-            withAnimation(ModuleTopBarMetrics.spring) {}
+        // 松手吸附：滚动停稳 250ms 后 progress 弹簧落到 0/1。
+        snapTask?.cancel()
+        snapTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(ModuleTopBarMetrics.spring) {
+                self.tracker.snap()
+            }
         }
     }
 }
 
 struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
     let title: String
-    let compact: Bool
+    /// batch18（反馈4）：连续进度 0=展开 1=合并，汉字一棵 Text
+    /// 字号/位置/占宽与长胶囊左缘同源插值、同帧同步。
+    let progress: CGFloat
+    /// 首页聚合 Menu 自带玻璃圆钮样式时为 true，不再外加玻璃。
+    var circleUsesOwnStyle = false
     @ViewBuilder var capsule: () -> CapsuleContent
     @ViewBuilder var circleButton: () -> CircleButton
     @Namespace private var glassNamespace
 
+    private func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+        a + (b - a) * progress
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let m = ModuleTopBarMetrics.self
-            VStack(alignment: .leading, spacing: m.rowSpacing) {
-                if !compact {
-                    Text(title)
-                        .font(.system(size: m.expandedTitleFontSize,
-                                      weight: .bold))
-                        .lineLimit(1)
-                        .frame(height: m.titleRowHeight, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+        let m = ModuleTopBarMetrics.self
+        let capsuleRowY = m.topPadding + m.titleRowHeight + m.rowSpacing
+        ZStack(alignment: .topLeading) {
+            // 长胶囊 + 圆钮行：左缘随 progress 让出合并标题占宽。
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: m.spacing) {
+                    Color.clear
+                        .frame(width: progress * m.compactTitleWidth,
+                               height: m.circleDiameter)
+                    capsule()
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .layoutPriority(0)
+                        .frame(height: m.controlHeight)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffectID("topBarCapsule", in: glassNamespace)
+                    circle
                 }
-                // 显式 HStack 占宽（批次15）：不再靠 GlassEffectContainer
-                // 内 offset 绝对定位。旧写法容器布局宽由子视图推导、
-                // offset 不占宽，真机圆钮被合并/裁剪且不显形。
-                // 现在：[合并标题68?] + 胶囊(maxWidth) + 间距12 + 圆48，
-                // 左右 padding16，四模块公式一致、圆钮恒占宽。
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: m.spacing) {
-                        if compact {
-                            Text(title)
-                                .font(.system(size: m.compactTitleFontSize,
-                                              weight: .bold))
-                                .lineLimit(1)
-                                .frame(width: m.compactTitleWidth,
-                                       height: m.circleDiameter,
-                                       alignment: .leading)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        capsule()
-                            .frame(minWidth: 0, maxWidth: .infinity)
-                            .layoutPriority(0)
-                            .frame(height: m.controlHeight)
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                            .glassEffectID("topBarCapsule", in: glassNamespace)
-                        circleButton()
-                            .frame(width: m.circleDiameter,
-                                   height: m.circleDiameter)
-                            .layoutPriority(1)
-                            // 可见性保底：tint 玻璃 + 实色描边 + 阴影，
-                            // 不再 ultraThinMaterial 双层透底衬洗白，
-                            // 不 clipShape 裁玻璃高光/阴影。
-                            .glassEffect(
-                                .regular
-                                    .tint(Color.primary.opacity(0.10))
-                                    .interactive(),
-                                in: Circle())
-                            .glassEffectID("topBarCircle", in: glassNamespace)
-                            .overlay {
-                                Circle().strokeBorder(
-                                    Color.primary.opacity(0.22),
-                                    lineWidth: 1)
-                            }
-                            .shadow(color: .black.opacity(0.14),
-                                    radius: 6, y: 2)
-                            .contentShape(Circle())
-                            .zIndex(2)
-                    }
-                }
-                .frame(height: m.circleDiameter)
             }
+            .frame(height: m.circleDiameter)
             .padding(.horizontal, m.horizontalPadding)
-            .padding(.top, m.topPadding)
-            .frame(width: geo.size.width,
-                   height: m.expandedHeight,
-                   alignment: .topLeading)
-            .background(alignment: .top) {
-                let safeTop = geo.safeAreaInsets.top
-                let backdropHeight = compact
-                    ? m.topPadding + m.circleDiameter + 10
-                    : m.expandedHeight
-                let totalHeight = safeTop + backdropHeight
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .frame(height: totalHeight)
-                    .mask {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black.opacity(0.55),
-                                      location: totalHeight > 0
-                                          ? safeTop / totalHeight : 0),
-                                .init(color: .black,
-                                      location: totalHeight > 0
-                                          ? min((safeTop + 24)
-                                                / totalHeight, 0.85)
-                                          : 0.5),
-                                .init(color: .black, location: 0.82),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .top, endPoint: .bottom)
-                    }
-                    .offset(y: -safeTop)
-                    .allowsHitTesting(false)
-            }
-            .animation(ModuleTopBarMetrics.spring, value: compact)
+            .offset(y: capsuleRowY)
+            // 一棵汉字 Text：展开在第一行大字，合并时滑到胶囊行左侧小字。
+            Text(title)
+                .font(.system(
+                    size: lerp(m.expandedTitleFontSize,
+                               m.compactTitleFontSize),
+                    weight: .bold))
+                .lineLimit(1)
+                .frame(width: lerp(160, m.compactTitleWidth),
+                       height: lerp(m.titleRowHeight, m.circleDiameter),
+                       alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, m.horizontalPadding)
+                .offset(y: lerp(m.topPadding, capsuleRowY))
+                .allowsHitTesting(false)
         }
-        .frame(height: ModuleTopBarMetrics.expandedHeight)
+        .frame(height: m.expandedHeight, alignment: .top)
+        // batch18（反馈3）：删自绘 ultraThinMaterial 底衬，
+        // 模糊交给系统 scrollEdgeEffect（safeAreaBar 延伸）。
+    }
+
+    @ViewBuilder
+    private var circle: some View {
+        let m = ModuleTopBarMetrics.self
+        if circleUsesOwnStyle {
+            circleButton()
+                .frame(width: m.circleDiameter, height: m.circleDiameter)
+                .layoutPriority(1)
+                .zIndex(2)
+        } else {
+            circleButton()
+                .frame(width: m.circleDiameter, height: m.circleDiameter)
+                .layoutPriority(1)
+                .glassEffect(
+                    .regular.tint(Color.primary.opacity(0.10)).interactive(),
+                    in: Circle())
+                .glassEffectID("topBarCircle", in: glassNamespace)
+                .overlay {
+                    Circle().strokeBorder(
+                        Color.primary.opacity(0.22), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                .contentShape(Circle())
+                .zIndex(2)
+        }
     }
 }
 
 extension View {
-    /// 挂四模块统一顶栏：内容顶部占位恒定，顶栏 overlay。
+    /// 挂四模块统一顶栏。batch18（反馈1/3）：顶栏走 iOS 26
+    /// 原生 safeAreaBar（inset safe area，scrollEdgeEffect 自动
+    /// 延伸到 bar 高度），删 overlay + 恒定 contentMargins；
+    /// 底部恒定 margin 88 一并删除（底栏展开 A/B 第一步：
+    /// 回收后 safe area 几何恢复普通页）。
     func moduleTopBar<CapsuleContent: View, CircleButton: View>(
         title: String,
         state: ModuleTopBarState,
+        circleUsesOwnStyle: Bool = false,
         @ViewBuilder capsule: @escaping () -> CapsuleContent,
         @ViewBuilder circleButton: @escaping () -> CircleButton
     ) -> some View {
         self
-            // 顶/底恒定占位（反馈4）：顶=展开顶栏+间隙，初始卡不被遮；
-            // 底=浮动底栏+间隙，末卡不被底栏压。contentMargins 沿
-            // 环境传到页内唯一纵向主滚动容器（List/ScrollView）。
-            .contentMargins(.top, ModuleTopBarMetrics.contentTopMargin,
-                            for: .scrollContent)
-            .contentMargins(.bottom,
-                            ModuleTopBarMetrics.contentBottomMargin,
-                            for: .scrollContent)
-            // 顶/底滚动边缘系统渐变模糊（iOS 26）。内容滚动容器
-            // 不再 ignoresSafeArea(.top)（batch16-a）：主滚动视图
-            // 回到安全区内、底部自然延伸到浮动底栏下，系统才能
-            // 把它认作 tab 的 contentScrollView 驱动底栏收缩。
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
-            .overlay(alignment: .top) {
-                ModuleTopBar(title: title, compact: state.compact,
+            .safeAreaBar(edge: .top, spacing: 0) {
+                ModuleTopBar(title: title, progress: state.progress,
+                             circleUsesOwnStyle: circleUsesOwnStyle,
                              capsule: capsule, circleButton: circleButton)
             }
             .navigationBarTitleDisplayMode(.inline)

@@ -12,7 +12,9 @@ enum ZhihuAPI {
         ZhihuClient.percentEncode(value)
     }
 
-    static let feedInclude = "data[*].content,excerpt,headline,target.author.badge_v2"
+    // run47 第12项：补 target.question 两计数，话题卡
+    // 回答数/关注数 feed 阶段即有值（解析见 ZhihuFeedTarget）。
+    static let feedInclude = "data[*].content,excerpt,headline,target.author.badge_v2,target.question.answer_count,target.question.follower_count"
     static let answerInclude = "content,paid_info,can_comment,excerpt,thanks_count,voteup_count,comment_count,visited_count,reaction,ip_info,relationship.voting,relationship.is_favorited,question.author,question.answer_count,question.follower_count,favlists_count,created_time,updated_time"
     static let articleInclude = "content,paid_info,can_comment,excerpt,thanks_count,voteup_count,comment_count,visited_count,relationship,ip_info,relationship.vote,relationship.is_favorited,favlists_count,created,updated"
     static let questionInclude = "read_count,visit_count,answer_count,voteup_count,comment_count,follower_count,detail,excerpt,author,relationship.is_following,topics"

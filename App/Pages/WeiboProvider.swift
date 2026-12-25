@@ -72,6 +72,20 @@ struct WeiboProvider: PlatformContentProvider {
             nextCursor: page.hasMore ? page.nextCursor : nil)
     }
 
+    /// batch18（反馈14）：热门走 hot 接口；默认/最新接口不能
+    /// 区分，如实合并为非 hot（时间序）。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?,
+                      sort: UnifiedCommentSort) async throws -> CommentsPage
+    {
+        let page = try await service.commentsPage(
+            statusID: postID.rawID, authorID: authorID, owner: routeOwner,
+            cursor: cursor, hot: sort == .hot)
+        return CommentsPage(
+            comments: page.items.map(Self.unifiedComment),
+            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
+
     var collectRequiresLogin: Bool { false }
     var supportsCommentLike: Bool { true }
     var supportsChildComments: Bool { true }

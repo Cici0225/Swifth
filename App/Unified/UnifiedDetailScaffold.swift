@@ -22,6 +22,8 @@ import UIKit
 
 struct UnifiedDetailView: View {
     let post: UnifiedPost
+    /// batch18（反馈9）：评论键入口定位评论头。
+    var initialAnchor: UnifiedPostRoute.Anchor = .top
     /// 兼容旧调用的预置评论（现无调用方传）；非空时作为
     /// 首屏展示，仍会拉真评论覆盖。
     var comments: [UnifiedComment] = []
@@ -41,14 +43,21 @@ struct UnifiedDetailView: View {
     @State private var showingMore = false
     @State private var actionMessage: String?
     @State private var isTogglingFollow = false
+    @State private var commentSort: UnifiedCommentSort = .default
+    @State private var commentGeneration = 0
+    @State private var showingCommentComposer = false
+    @State private var commentDraft = ""
+    @State private var isPostingComment = false
 
     private enum LoadState: Equatable {
         case idle, loading, loaded
         case failed(String)
     }
 
-    init(post: UnifiedPost, comments: [UnifiedComment] = []) {
+    init(post: UnifiedPost, comments: [UnifiedComment] = [],
+         initialAnchor: UnifiedPostRoute.Anchor = .top) {
         self.post = post
+        self.initialAnchor = initialAnchor
         self.comments = comments
         _actions = State(initialValue: UnifiedActionModel(post: post))
         _loadedComments = State(initialValue: comments)
@@ -111,30 +120,35 @@ struct UnifiedDetailView: View {
                     if let quoted = currentPost.quoted {
                         UnifiedQuotedCard(post: quoted.post)
                     }
-                    UnifiedActionBar(
-                        post: currentPost,
-                        onComment: {
-                            withAnimation {
-                                proxy.scrollTo("unified-comments",
-                                               anchor: .top)
-                            }
-                        },
-                        onLike: { Task { await actions.toggleLike() } },
-                        onCollect: {
-                            Task { await actions.toggleCollect() }
-                        },
-                        isTogglingLike: actions.isTogglingLike,
-                        isTogglingCollect: actions.isTogglingCollect)
-                    Divider()
+                    // batch18（反馈14）：详情去三大键，点赞/收藏
+                    // 迁底部悬浮栏（反馈15），此处直接评论头。
                     commentsSection
                         .id("unified-comments")
                 }
                 .padding(16)
+                .padding(.bottom, 72)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                floatingBar(proxy: proxy)
+            }
+            .task {
+                if initialAnchor == .comments {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    withAnimation {
+                        proxy.scrollTo("unified-comments", anchor: .top)
+                    }
+                }
+                await loadInitial()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { topBar }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        // batch18（反馈15）：详情藏主底栏。
+        .toolbar(.hidden, for: .tabBar)
+        // batch18（反馈13）：自绘顶栏下恢复原生边缘左滑返回。
+        .background(InteractivePopEnabler())
+        .sheet(isPresented: $showingCommentComposer) { commentComposer }
         .sheet(isPresented: $showingMore) { moreSheet }
         .fullScreenCover(isPresented: Binding(
             get: { browserIndex != nil },
@@ -159,7 +173,6 @@ struct UnifiedDetailView: View {
         } message: {
             Text(actions.alertMessage ?? "")
         }
-        .task { await loadInitial() }
     }
 
     // MARK: 固定顶栏
@@ -245,6 +258,7 @@ struct UnifiedDetailView: View {
                             .padding(8)
                     }
                 }
+                .contentShape(Rectangle())
                 .tag(index)
                 .onTapGesture { browserIndex = index }
             }
@@ -474,15 +488,19 @@ struct UnifiedDetailView: View {
 
     private func loadComments(reset: Bool) async {
         if reset {
+            commentGeneration += 1
             commentState = .loading
             nextCommentCursor = nil
             loadMoreError = nil
         }
+        let gen = commentGeneration
+        let sort = commentSort
         do {
             let page = try await provider.commentsPage(
                 postID: post.id, routeOwner: post.routeOwner,
                 authorID: post.author.id,
-                cursor: reset ? nil : nextCommentCursor)
+                cursor: reset ? nil : nextCommentCursor, sort: sort)
+            guard gen == commentGeneration else { return }
             if reset {
                 loadedComments = page.comments
                 // batch17：热评同 feed pick 口径并写共享缓存，
@@ -503,6 +521,7 @@ struct UnifiedDetailView: View {
             commentState = .loaded
             loadMoreError = nil
         } catch {
+            guard gen == commentGeneration else { return }
             let message = UnifiedErrorMessage.text(
                 for: error, platform: post.id.platform)
             if reset {
@@ -524,12 +543,38 @@ struct UnifiedDetailView: View {
 
     // MARK: 评论区（加载/错误/空/分页，batch16-b；布局 batch16-c）
 
+    /// batch18（反馈14）：统一评论头 共X回复 + 原生 segmented
+    /// 默认/最新/热门；总数未知不编造（已加载数兜底标注）。
+    private var commentHeader: some View {
+        HStack(spacing: 12) {
+            Text(commentCountText).font(.headline)
+            Spacer()
+            Picker("评论排序", selection: $commentSort) {
+                ForEach(UnifiedCommentSort.allCases, id: \.self) { sort in
+                    Text(sort.rawValue).tag(sort)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 180)
+            .onChange(of: commentSort) { _, _ in
+                Task { await loadComments(reset: true) }
+            }
+        }
+    }
+
+    private var commentCountText: String {
+        if let total = currentPost.counts.comments {
+            return "共 \(total) 回复"
+        }
+        return loadedComments.isEmpty ? "评论" : "共 \(loadedComments.count) 回复"
+    }
+
     @ViewBuilder
     private var commentsSection: some View {
         switch commentState {
         case .idle, .loading:
             VStack(alignment: .leading, spacing: 14) {
-                Text("评论").font(.headline)
+                commentHeader
                 HStack(spacing: 8) {
                     ProgressView()
                     Text("评论加载中…")
@@ -538,7 +583,7 @@ struct UnifiedDetailView: View {
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 10) {
-                Text("评论").font(.headline)
+                commentHeader
                 Text("评论加载失败：\(message)")
                     .font(.footnote).foregroundStyle(.red)
                 Button("重试") {
@@ -551,7 +596,8 @@ struct UnifiedDetailView: View {
                 UnifiedCommentList(
                     comments: loadedComments,
                     postAuthorID: currentPost.author.id,
-                    provider: provider, post: currentPost)
+                    provider: provider, post: currentPost,
+                    onNearEnd: { Task { await loadMoreComments() } })
                 if let loadMoreError {
                     HStack(spacing: 12) {
                         Text("加载更多失败：\(loadMoreError)")
@@ -561,26 +607,10 @@ struct UnifiedDetailView: View {
                         }
                         .font(.footnote)
                     }
-                } else if nextCommentCursor != nil {
-                    Button {
-                        Task { await loadMoreComments() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isLoadingMoreComments {
-                                ProgressView()
-                            }
-                            Text(isLoadingMoreComments
-                                 ? "加载中…" : "加载更多评论")
-                        }
-                        .font(.footnote)
+                } else if isLoadingMoreComments {
+                    ProgressView()
                         .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .disabled(isLoadingMoreComments)
-                    .onAppear {
-                        Task { await loadMoreComments() }
-                    }
+                        .padding(.vertical, 8)
                 } else if !loadedComments.isEmpty {
                     Text("没有更多评论了")
                         .font(.caption).foregroundStyle(.secondary)
@@ -588,6 +618,137 @@ struct UnifiedDetailView: View {
                 }
             }
         }
+    }
+
+    // MARK: batch18（反馈15）底部悬浮栏
+
+    private func floatingBar(proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 8) {
+            Button { showingCommentComposer = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.pencil")
+                    Text("写评论").font(.subheadline)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            floatingAction(
+                icon: currentPost.id.platform == .zhihu
+                    ? (currentPost.viewerState.vote > 0
+                       ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    : (currentPost.viewerState.isLiked
+                       ? "heart.fill" : "heart"),
+                count: currentPost.id.platform == .zhihu
+                    ? currentPost.counts.upvotes : currentPost.counts.likes,
+                active: currentPost.viewerState.isLiked
+                    || currentPost.viewerState.vote > 0,
+                label: "点赞") {
+                Task { await actions.toggleLike() }
+            }
+            floatingAction(icon: "bubble.right",
+                           count: currentPost.counts.comments,
+                           active: false, label: "评论") {
+                withAnimation {
+                    proxy.scrollTo("unified-comments", anchor: .top)
+                }
+            }
+            floatingAction(
+                icon: currentPost.viewerState.isCollected
+                    ? "star.fill" : "star",
+                count: currentPost.counts.favorites,
+                active: currentPost.viewerState.isCollected,
+                label: "收藏") {
+                Task { await actions.toggleCollect() }
+            }
+            floatingAction(icon: "square.and.arrow.down", count: nil,
+                           active: false, label: "保存原图") {
+                Task { await saveFirstImage() }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    private func floatingAction(icon: String, count: Int?, active: Bool,
+                                label: String,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                if let count {
+                    Text(UnifiedActionBar.countText(count))
+                        .font(.caption)
+                }
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.primary)
+            .frame(minWidth: 40, minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var commentComposer: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("写评论…", text: $commentDraft, axis: .vertical)
+                    .lineLimit(3...8)
+                    .textFieldStyle(.roundedBorder)
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("写评论")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showingCommentComposer = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isPostingComment ? "发送中…" : "发送") {
+                        Task { await postComment() }
+                    }
+                    .disabled(isPostingComment
+                              || commentDraft.trimmingCharacters(
+                                  in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func postComment() async {
+        guard !isPostingComment else { return }
+        isPostingComment = true
+        defer { isPostingComment = false }
+        do {
+            try await provider.postComment(
+                post: currentPost,
+                text: commentDraft.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
+            commentDraft = ""
+            showingCommentComposer = false
+            await loadComments(reset: true)
+        } catch {
+            actionMessage = UnifiedErrorMessage.text(
+                for: error, platform: currentPost.id.platform)
+        }
+    }
+
+    /// 保存语义明确为保存首图原图到相册（与全屏长按一致）。
+    private func saveFirstImage() async {
+        guard let media = topImages.first else {
+            actionMessage = "无可保存图片"
+            return
+        }
+        let browser = UnifiedImageBrowser(media: [media], initialIndex: 0)
+        actionMessage = await browser.saveOriginal(media)
     }
 
     private func detailErrorRow(_ message: String) -> some View {
@@ -656,5 +817,39 @@ extension UnifiedMedia {
     var isLongImage: Bool {
         guard let width, let height, width > 0 else { return false }
         return Double(height) >= Double(width) * 2.5
+    }
+}
+
+
+/// batch18（反馈13）：自绘顶栏隐藏原生返回钮后，重新启用
+/// UINavigationController 原生 interactive pop 手势（系统方案，
+/// 无 SwiftUI 等价 API）。栈深 >1 才允许，离开恢复默认 delegate。
+struct InteractivePopEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        PopEnablerController()
+    }
+    func updateUIViewController(_ controller: UIViewController,
+                                context: Context) {}
+
+    final class PopEnablerController: UIViewController,
+        UIGestureRecognizerDelegate {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard let nav = navigationController,
+                  let gesture = nav.interactivePopGestureRecognizer
+            else { return }
+            gesture.isEnabled = true
+            gesture.delegate = self
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if navigationController?.interactivePopGestureRecognizer?.delegate === self {
+                navigationController?.interactivePopGestureRecognizer?.delegate = nil
+            }
+        }
+        func gestureRecognizerShouldBegin(
+            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            (navigationController?.viewControllers.count ?? 0) > 1
+        }
     }
 }

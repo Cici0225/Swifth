@@ -72,6 +72,9 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
 
     public init(id: Int64, firstPostID: Int64? = nil,
                 forumID: Int64? = nil, forumName: String? = nil,
+                forumAvatarURL: URL? = nil,
+                forumMemberCount: Int? = nil,
+                forumThreadCount: Int? = nil,
                 title: String? = nil, excerpt: String = "",
                 author: TiebaAuthorSummary, createdAt: Date? = nil,
                 replyCount: Int? = nil, viewCount: Int? = nil,
@@ -80,6 +83,9 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
                 isPinned: Bool = false, isFeatured: Bool = false) {
         self.id = id; self.firstPostID = firstPostID
         self.forumID = forumID; self.forumName = forumName
+        self.forumAvatarURL = forumAvatarURL
+        self.forumMemberCount = forumMemberCount
+        self.forumThreadCount = forumThreadCount
         self.title = title; self.excerpt = excerpt; self.author = author
         self.createdAt = createdAt; self.replyCount = replyCount
         self.viewCount = viewCount; self.likeCount = likeCount
@@ -160,6 +166,28 @@ public enum TiebaError: Error, Sendable, Equatable {
     case network(String)
     case unsupported(String)
     case invalidCursor
+}
+
+// 给 UI 一句人话，照知乎 ZhihuError（batch14）写法：无
+// LocalizedError 时 localizedDescription 只会给出无意义的
+// 系统串（TiebaModule.TiebaError error N.）。原扩展在
+// TiebaLiveMapping.swift 末尾，run47 核实未找到、险些重复
+// 添加，现收回模型文件与枚举同处，只保留这一份 conformance。
+extension TiebaError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notLoggedIn:
+            return "请先登录贴吧账号"
+        case .sessionExpired:
+            return "贴吧登录已失效，请重新登录"
+        case .network(let message):
+            return message.isEmpty ? "贴吧请求失败，请稍后重试" : message
+        case .unsupported(let message):
+            return message.isEmpty ? "贴吧暂不支持此操作" : message
+        case .invalidCursor:
+            return "分页参数无效，请刷新后重试"
+        }
+    }
 }
 
 /// 页码 cursor 编解码：旧 aggregatePage 用页码字符串，

@@ -57,6 +57,12 @@ enum TiebaLiveMapping {
             firstPostID: thread.firstPostID.flatMap { Int64(exactly: $0) },
             forumID: thread.forumID,
             forumName: nonEmpty(thread.forumName),
+            // run47 第12项：吧卡头像/成员数/帖子数透传，内部
+            // ThreadSummary 已由 ThreadMapper 从 forumInfo 解析，
+            // 旧映射不传导致 feed 阶段恒 nil、卡片只有吧名。
+            forumAvatarURL: thread.forumAvatarURL,
+            forumMemberCount: thread.forumMemberCount,
+            forumThreadCount: thread.forumThreadCount,
             title: nonEmpty(thread.title),
             excerpt: thread.textPreview.trimmingCharacters(in: .whitespacesAndNewlines),
             author: author(thread.author),
@@ -82,6 +88,11 @@ enum TiebaLiveMapping {
                 : result.postID.flatMap { Int64(exactly: $0) },
             forumID: result.forumID,
             forumName: nonEmpty(result.forumName),
+            // 搜索 forum_info 只有 forum_name/avatar，无成员/
+            // 帖子数，两计数如实 nil 不编造（见 SearchResult）。
+            forumAvatarURL: result.forumAvatarURL,
+            forumMemberCount: result.forumMemberCount,
+            forumThreadCount: result.forumThreadCount,
             title: nonEmpty(result.title),
             excerpt: result.content.trimmingCharacters(in: .whitespacesAndNewlines),
             author: author(result.author),
@@ -284,23 +295,6 @@ enum TiebaLiveMapping {
             #else
             return .network("贴吧请求失败，请稍后重试")
             #endif
-        }
-    }
-}
-
-extension TiebaError: LocalizedError {
-    public var errorDescription: String? {
-        switch self {
-        case .notLoggedIn:
-            return "尚未登录贴吧"
-        case .sessionExpired:
-            return "贴吧登录已失效，请重新登录"
-        case .network(let message):
-            return message
-        case .unsupported(let message):
-            return message
-        case .invalidCursor:
-            return "分页参数无效，请刷新后重试"
         }
     }
 }

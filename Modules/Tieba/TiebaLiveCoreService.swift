@@ -1,5 +1,12 @@
 import Combine
 import Foundation
+import OSLog
+
+/// run47 第12项调试打点：详情 PbPage forum 回填前记录原值，
+/// 真机一次定性「服务端未下发」还是「下发了但被丢」。
+/// Console.app 按 subsystem/category 过滤；只记公开吧信息。
+private let tiebaForumCardLogger = Logger(
+    subsystem: "com.cici0225.swifth", category: "TiebaForumCard")
 
 // 贴吧 Core 真实现（batch14 路A）：实现 TiebaCoreService 协议，
 // 替代 UnavailableTiebaCoreService 占位（Provider 改构造注入本实现，
@@ -365,6 +372,20 @@ final class TiebaLiveEngine {
         if summary.forumName == nil, page.forum.name.isEmpty == false {
             summary.forumName = page.forum.name
         }
+        // run47 第12项打点：回填前记录 PbPage forum 原值与
+        // feed 映射带入值，区分字段未下发/为 0/头像为空。
+        tiebaForumCardLogger.debug(
+            """
+            threadDetail forum backfill threadID=\(threadID, privacy: .public) \
+            pageForum id=\(page.forum.id, privacy: .public) \
+            name=\(page.forum.name, privacy: .public) \
+            avatar=\(page.forum.avatarURL?.absoluteString ?? "nil", privacy: .public) \
+            memberCount=\(page.forum.memberCount, privacy: .public) \
+            threadCount=\(page.forum.threadCount, privacy: .public) \
+            summaryBefore avatar=\(summary.forumAvatarURL?.absoluteString ?? "nil", privacy: .public) \
+            memberCount=\(summary.forumMemberCount ?? -1, privacy: .public) \
+            threadCount=\(summary.forumThreadCount ?? -1, privacy: .public)
+            """)
         // batch17：吧卡统计/头像详情响应已有，不再丢弃。
         if page.forum.memberCount > 0 { summary.forumMemberCount = page.forum.memberCount }
         if page.forum.threadCount > 0 { summary.forumThreadCount = page.forum.threadCount }

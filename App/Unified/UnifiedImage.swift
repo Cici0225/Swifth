@@ -17,49 +17,64 @@ import UIKit
 struct UnifiedImageView: View {
     let media: UnifiedMedia
     var cornerRadius: CGFloat = 12
-    /// batch16-c：详情置顶 pager 自行接管点按（整组浏览），
-    /// 关掉单图自带浏览器；卡片/网格保持默认点开。
+    /// batch18（反馈5）：网格外角圆角（内角直角），nil 时四角同半径。
+    var cornerRadii: RectangleCornerRadii? = nil
     var opensBrowser: Bool = true
+    /// batch18（反馈5）：网格点按打开整组浏览并定位本张。
+    var browserMedia: [UnifiedMedia]? = nil
+    var browserIndex: Int = 0
     @State private var revealed = false
     @State private var fullScreen = false
 
     var body: some View {
-        ZStack {
-            AsyncImage(url: media.displayURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    placeholder(systemImage: "photo.badge.exclamationmark")
-                default:
-                    placeholder(systemImage: "photo")
+        // batch18（反馈11）：占位色定框、图片走 overlay 不参与
+        // 定尺寸，contentShape 锁死热区，溢出不再盖住正文。
+        Color.secondary.opacity(0.12)
+            .overlay {
+                AsyncImage(url: media.displayURL) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .failure:
+                        placeholder(systemImage: "photo.badge.exclamationmark")
+                    default:
+                        placeholder(systemImage: "photo")
+                    }
                 }
             }
-            if media.isSensitive && !revealed {
-                Rectangle().fill(.ultraThinMaterial)
-                Button("敏感内容，点按显示") { revealed = true }
-                    .buttonStyle(.glass)
-                    .font(.footnote)
+            .overlay {
+                if media.isSensitive && !revealed {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        Button("敏感内容，点按显示") { revealed = true }
+                            .buttonStyle(.glass)
+                            .font(.footnote)
+                    }
+                } else if media.kind == .video {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title)
+                        .foregroundStyle(.white)
+                        .shadow(radius: 4)
+                }
             }
-            if media.kind == .video {
-                Image(systemName: "play.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white)
-                    .shadow(radius: 4)
+            .clipShape(UnevenRoundedRectangle(
+                cornerRadii: cornerRadii ?? .init(
+                    topLeading: cornerRadius, bottomLeading: cornerRadius,
+                    bottomTrailing: cornerRadius, topTrailing: cornerRadius)))
+            .contentShape(UnevenRoundedRectangle(
+                cornerRadii: cornerRadii ?? .init(
+                    topLeading: cornerRadius, bottomLeading: cornerRadius,
+                    bottomTrailing: cornerRadius, topTrailing: cornerRadius)))
+            .onTapGesture {
+                if opensBrowser, media.kind != .video,
+                   !media.isSensitive || revealed {
+                    fullScreen = true
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .onTapGesture {
-            // 视频不进看图浏览器（mp4 无法 AsyncImage）；
-            // 播放入口是 UnifiedVideoView，网格已分流。
-            if opensBrowser, media.kind != .video,
-               !media.isSensitive || revealed {
-                fullScreen = true
+            .fullScreenCover(isPresented: $fullScreen) {
+                UnifiedImageBrowser(media: browserMedia ?? [media],
+                                    initialIndex: browserIndex)
             }
-        }
-        .fullScreenCover(isPresented: $fullScreen) {
-            UnifiedImageBrowser(media: [media], initialIndex: 0)
-        }
     }
 
     private func placeholder(systemImage: String) -> some View {
@@ -73,27 +88,61 @@ struct UnifiedImageView: View {
 struct UnifiedMediaGrid: View {
     let media: [UnifiedMedia]
     var body: some View {
-        if media.count == 1, let first = media.first {
-            cell(first, cornerRadius: 12)
-                .aspectRatio(first.aspectRatio ?? 4.0 / 3.0, contentMode: .fit)
-        } else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                ForEach(media) { item in
-                    cell(item, cornerRadius: 8)
-                        .aspectRatio(1, contentMode: .fill)
-                        .clipped()
+        // batch18（反馈5）：固定方格。恒 3 列基准等宽，
+        // 1-2 图同格左对齐（空位占位不渲染），4 图 2x2，
+        // 5-6 图 2 行，7-9 图 3x3，9+ 第9格叠 +n；
+        // 间隙 4pt，仅外角圆角。点按整组浏览定位本张。
+        let shown = Array(media.prefix(9))
+        let columns = media.count == 4 ? 2 : 3
+        let rows = max(1, Int(ceil(Double(shown.count) / Double(columns))))
+        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            ForEach(0..<rows, id: \.self) { row in
+                GridRow {
+                    ForEach(0..<3, id: \.self) { col in
+                        let index = row * columns + col
+                        if col < columns, index < shown.count {
+                            cellView(shown[index], index: index,
+                                     rows: rows, columns: columns,
+                                     row: row, col: col)
+                                .aspectRatio(1, contentMode: .fit)
+                        } else {
+                            Color.clear.aspectRatio(1, contentMode: .fit)
+                        }
+                    }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func cell(_ item: UnifiedMedia, cornerRadius: CGFloat) -> some View {
-        if item.kind == .video {
-            UnifiedVideoView(media: item, cornerRadius: cornerRadius)
-        } else {
-            UnifiedImageView(media: item, cornerRadius: cornerRadius)
+    private func cellView(_ item: UnifiedMedia, index: Int,
+                          rows: Int, columns: Int,
+                          row: Int, col: Int) -> some View {
+        let radii = RectangleCornerRadii(
+            topLeading: row == 0 && col == 0 ? 12 : 2,
+            bottomLeading: row == rows - 1 && col == 0 ? 12 : 2,
+            bottomTrailing: row == rows - 1 && col == columns - 1 ? 12 : 2,
+            topTrailing: row == 0 && col == columns - 1 ? 12 : 2)
+        ZStack {
+            if item.kind == .video {
+                UnifiedVideoView(media: item, cornerRadius: 2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+            } else {
+                UnifiedImageView(media: item, cornerRadii: radii,
+                                 browserMedia: media, browserIndex: index)
+            }
+            if index == 8, media.count > 9 {
+                Color.black.opacity(0.45)
+                    .allowsHitTesting(false)
+                Text("+\(media.count - 9)")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .allowsHitTesting(false)
+            }
         }
+        .clipShape(UnevenRoundedRectangle(cornerRadii: radii))
+        .contentShape(UnevenRoundedRectangle(cornerRadii: radii))
     }
 }
 
@@ -243,41 +292,78 @@ struct UnifiedImageBrowser: View {
     @State var initialIndex: Int
     @Environment(\.dismiss) private var dismiss
     @State private var saveMessage: String?
+    /// batch18（反馈7）：长按浮层保存钮位置（手指处、边缘钳制）。
+    @State private var saveOverlay: (item: UnifiedMedia, point: CGPoint)?
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $initialIndex) {
-                ForEach(Array(media.enumerated()), id: \.element.id) { index, item in
-                    if item.kind == .video {
-                        // batch16-b：浏览器内视频走播放器，
-                        // 不再对 mp4 AsyncImage 无限转圈。
-                        UnifiedVideoView(media: item)
-                            .padding(.horizontal, 8)
-                            .tag(index)
-                    } else {
-                        AsyncImage(url: item.url) { phase in
-                            if let image = phase.image {
-                                image.resizable().scaledToFit()
-                            } else if phase.error != nil {
-                                ContentUnavailableView(
-                                    "图片加载失败",
-                                    systemImage: "photo.badge.exclamationmark")
+            GeometryReader { geo in
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    TabView(selection: $initialIndex) {
+                        ForEach(Array(media.enumerated()), id: \.element.id) { index, item in
+                            if item.kind == .video {
+                                UnifiedVideoView(media: item)
+                                    .padding(.horizontal, 8)
+                                    .tag(index)
                             } else {
-                                ProgressView()
-                            }
-                        }
-                        .tag(index)
-                        // batch16-c：全屏长按只出「保存原图」一项，
-                        // 不带分享/拷贝等系统杂项。
-                        .contextMenu {
-                            Button("保存原图", systemImage: "square.and.arrow.down") {
-                                Task { await saveOriginal(item) }
+                                AsyncImage(url: item.url) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFit()
+                                    } else if phase.error != nil {
+                                        ContentUnavailableView(
+                                            "图片加载失败",
+                                            systemImage: "photo.badge.exclamationmark")
+                                    } else {
+                                        ProgressView()
+                                    }
+                                }
+                                .frame(maxWidth: .infinity,
+                                       maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .tag(index)
+                                // 反馈8 单击退出；浮层开时先收浮层。
+                                .onTapGesture {
+                                    if saveOverlay != nil {
+                                        saveOverlay = nil
+                                    } else {
+                                        dismiss()
+                                    }
+                                }
+                                // 反馈7 长按拿坐标，保存钮出在手指处。
+                                // 系统 contextMenu 不给触点，故用
+                                // LongPress+Drag 组合手势（无原生等价）。
+                                .gesture(
+                                    LongPressGesture(minimumDuration: 0.45)
+                                        .sequenced(before: DragGesture(minimumDistance: 0))
+                                        .onEnded { value in
+                                            guard case .second(true, let drag) = value,
+                                                  let location = drag?.location
+                                            else { return }
+                                            UIImpactFeedbackGenerator(style: .medium)
+                                                .impactOccurred()
+                                            saveOverlay = (item, clamped(
+                                                location, in: geo.size))
+                                        })
                             }
                         }
                     }
+                    .tabViewStyle(.page(indexDisplayMode: media.count > 1 ? .always : .never))
+                    if let saveOverlay {
+                        Button {
+                            let item = saveOverlay.item
+                            self.saveOverlay = nil
+                            Task { await saveOriginal(item) }
+                        } label: {
+                            Label("保存原图", systemImage: "square.and.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 148, height: 44)
+                        }
+                        .buttonStyle(.glass)
+                        .position(saveOverlay.point)
+                    }
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: media.count > 1 ? .always : .never))
             .overlay(alignment: .bottom) {
                 if let saveMessage {
                     Text(saveMessage).font(.footnote)
@@ -293,48 +379,58 @@ struct UnifiedImageBrowser: View {
             }
         }
     }
+
+    /// 浮层中心钳制：不越界、避开上下工具栏/页码区约 60pt。
+    private func clamped(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, 82), max(size.width - 82, 82)),
+            y: min(max(point.y, 82), max(size.height - 82, 82)))
+    }
 }
 
 struct UnifiedAvatarView: View {
     let author: UnifiedAuthor
     var size: CGFloat = 40
     var body: some View {
-        AsyncImage(url: author.avatarURL) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                ZStack {
-                    Color.secondary.opacity(0.15)
-                    Text(String(author.name.prefix(1)))
-                        .font(.headline).foregroundStyle(.secondary)
+        Color.secondary.opacity(0.15)
+            .overlay {
+                AsyncImage(url: author.avatarURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Text(String(author.name.prefix(1)))
+                            .font(.headline).foregroundStyle(.secondary)
+                    }
                 }
             }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .contentShape(Circle())
     }
 }
 
 extension UnifiedImageBrowser {
     /// 保存原图：下原图 URL（非缩略图）写相册；失败如实提示。
-    fileprivate func saveOriginal(_ item: UnifiedMedia) async {
+    @discardableResult func saveOriginal(_ item: UnifiedMedia) async -> String {
         do {
             let (data, _) = try await URLSession.shared.data(from: item.url)
             guard let image = UIImage(data: data) else {
                 saveMessage = "原图解析失败"
-                return
+                return saveMessage!
             }
             let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard status == .authorized || status == .limited else {
                 saveMessage = "未获得相册权限"
-                return
+                return saveMessage!
             }
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAsset(from: image)
             }
             saveMessage = "已保存原图"
+            return saveMessage!
         } catch {
             saveMessage = "保存失败：\(error.localizedDescription)"
+            return saveMessage!
         }
     }
 }

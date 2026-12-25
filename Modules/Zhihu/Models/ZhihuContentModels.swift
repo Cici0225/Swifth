@@ -113,8 +113,14 @@ struct ZhihuFeedTarget: Hashable, Identifiable, Sendable {
         author = ZhihuAuthorRecord(json: json["author"])
         voteupCount = json["voteup_count"].int ?? json["vote_count"].int ?? json["like_count"].intValue
         commentCount = json["comment_count"].intValue
-        answerCount = json["answer_count"].intValue
-        followerCount = json["follower_count"].intValue
+        // run47 第12项：回答类 target 的问题计数在 question
+        // 下（与详情 ZhihuContentDetail 同口径），旧代码只取
+        // target 顶层恒为 0、话题卡计数被 >0 守卫转 nil 隐藏。
+        // question 类 target 无嵌套 question，回退顶层。
+        answerCount = json["question"]["answer_count"].int
+            ?? json["answer_count"].intValue
+        followerCount = json["question"]["follower_count"].int
+            ?? json["follower_count"].intValue
         thumbnail = (json["thumbnail"].nonEmptyString ?? json["thumbnails"][0].nonEmptyString).flatMap(URL.init(string:))
         createdTime = json["created_time"].int ?? json["created"].intValue
         updatedTime = json["updated_time"].int ?? json["updated"].intValue

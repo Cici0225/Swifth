@@ -72,6 +72,15 @@ protocol PlatformContentProvider: Sendable {
     var supportsChildComments: Bool { get }
     func childComments(post: UnifiedPost, comment: UnifiedComment,
                        cursor: String?) async throws -> CommentsPage
+    /// batch18（反馈14）：带排序的评论分页。默认转发无排序版；
+    /// 微博/知乎覆盖映射 hot 与非 hot，贴吧/X 无服务端排序
+    /// 沿用默认（UI 档位切换只重拉，不假装服务端排序）。
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?,
+                      sort: UnifiedCommentSort) async throws -> CommentsPage
+    /// batch18（反馈15）：发表评论。无接口平台默认抛 unsupported，
+    /// UI 如实提示，不假装发送成功。
+    func postComment(post: UnifiedPost, text: String) async throws
 }
 
 extension PlatformContentProvider {
@@ -118,6 +127,16 @@ extension PlatformContentProvider {
                        cursor: String?) async throws -> CommentsPage
     {
         throw UnifiedError.unsupported("该平台暂不支持展开回复")
+    }
+    func commentsPage(postID: UnifiedPostID, routeOwner: String,
+                      authorID: String, cursor: String?,
+                      sort: UnifiedCommentSort) async throws -> CommentsPage
+    {
+        try await commentsPage(postID: postID, routeOwner: routeOwner,
+                               authorID: authorID, cursor: cursor)
+    }
+    func postComment(post: UnifiedPost, text: String) async throws {
+        throw UnifiedError.unsupported("该平台暂不支持在 Swifth 内发表评论")
     }
     func resolveVideoURL(ref: String) async throws -> URL {
         let parts = ref.split(separator: "|", maxSplits: 1).map(String.init)
@@ -262,39 +281,67 @@ struct AggregateFeedSource: Sendable {
     var providers: [UnifiedPlatform: any PlatformContentProvider] = [:]
 
     func feed(mode: FeedMode) async -> FeedPage {
+        await feed(mode: mode, cursor: nil)
+    }
+
+    /// batch18（反馈16/20）：聚合分页保存各平台各自游标
+    /// （JSON 编码进聚合 cursor），单源失败只降级该平台；
+    /// 返回前按平台过滤，串流不冒充。
+    func feed(mode: FeedMode, cursor: String?) async -> FeedPage {
+        let savedCursors: [String: String] = cursor.flatMap {
+            $0.data(using: .utf8)
+        }.flatMap {
+            try? JSONDecoder().decode([String: String].self, from: $0)
+        } ?? [:]
+        // 首屏 cursor=nil 全拉；分页时只拉还有游标的平台，
+        // 无游标平台本页不再重复拉取。
+        let isPaging = cursor != nil
         // batch17：三平台并发拉取（此前串行 await 叠加延迟）。
         let platforms = [UnifiedPlatform.weibo, .tieba, .zhihu]
             .filter { !(mode == .following && $0 == .tieba) }
         let results = await withTaskGroup(
-            of: (UnifiedPlatform, [UnifiedPost], String?).self
+            of: (UnifiedPlatform, [UnifiedPost], String?, String?).self
         ) { group in
             for platform in platforms {
-                guard let provider = providers[platform] else {
-                    group.addTask { (platform, [], "\(platform.rawValue)未接入") }
+                if isPaging, savedCursors[platform.rawValue] == nil {
                     continue
                 }
+                guard let provider = providers[platform] else {
+                    group.addTask { (platform, [], "\(platform.rawValue)未接入", nil) }
+                    continue
+                }
+                let platformCursor = savedCursors[platform.rawValue]
                 group.addTask {
                     do {
-                        let posts = try await provider.feed(mode: mode, cursor: nil).posts
-                        return (platform, posts, nil)
+                        let page = try await provider.feed(
+                            mode: mode, cursor: platformCursor)
+                        return (platform,
+                                page.posts.filter { $0.id.platform == platform },
+                                nil, page.nextCursor)
                     } catch {
-                        return (platform, [], "\(platform.rawValue)加载失败")
+                        return (platform, [], "\(platform.rawValue)加载失败", nil)
                     }
                 }
             }
-            var collected: [(UnifiedPlatform, [UnifiedPost], String?)] = []
+            var collected: [(UnifiedPlatform, [UnifiedPost], String?, String?)] = []
             for await result in group { collected.append(result) }
             return collected
         }
         var all: [UnifiedPost] = []
         var notes: [String] = []
+        var nextCursors: [String: String] = [:]
         for platform in platforms {
             guard let result = results.first(where: { $0.0 == platform }) else { continue }
             all += result.1
             if let note = result.2 { notes.append(note) }
+            if let next = result.3 { nextCursors[platform.rawValue] = next }
         }
         all.sort { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
-        return FeedPage(posts: all, degradedNote: notes.isEmpty ? nil : notes.joined(separator: "、"))
+        let encodedCursor = nextCursors.isEmpty ? nil
+            : (try? JSONEncoder().encode(nextCursors))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        return FeedPage(posts: all, nextCursor: encodedCursor,
+                        degradedNote: notes.isEmpty ? nil : notes.joined(separator: "、"))
     }
 }
 

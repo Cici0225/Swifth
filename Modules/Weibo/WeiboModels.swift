@@ -238,6 +238,35 @@ public enum WeiboError: Error, Sendable {
     case unsupported(String)
     case notLoggedIn
     case network(String)
+    /// 微博要求先过安全验证（验证码）；关联值为验证页 URL
+    /// 字符串（内部 WeiboCoreError.captchaRequired 的 URL 透传），
+    /// UI 可据此给「去验证」入口，不再与网络错误混为一类。
+    case captchaRequired(String?)
+    /// 请求太频繁被限流（418/429/432）；关联值为可直接展示
+    /// 的中文文案，UI 可给「稍后重试」而非误报网络失败。
+    case rateLimited(String)
+}
+
+// run47 微博错误2：给 UI 一句人话。旧写法 WeiboError 不是
+// LocalizedError，localizedDescription 只会给出无意义的系统串
+// （WeiboModule.WeiboError error 2.），验证码/限流/API 拒绝/
+// 真网络四类全被压成 network 且文案被吞。照知乎 ZhihuError
+// （batch14）写法补 LocalizedError。
+extension WeiboError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupported(let message):
+            return message.isEmpty ? "微博暂不支持此操作" : message
+        case .notLoggedIn:
+            return "请先登录微博账号"
+        case .network(let message):
+            return message.isEmpty ? "网络连接失败，请检查网络" : message
+        case .captchaRequired:
+            return "微博要求完成安全验证，请完成验证后重试"
+        case .rateLimited(let message):
+            return message.isEmpty ? "请求太频繁，请稍后再试" : message
+        }
+    }
 }
 
 /// batch16-c 微博话题统计（阅读/讨论）：源自 statuses/search 的

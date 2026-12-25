@@ -6,7 +6,7 @@ import SwiftUI
 struct UnifiedAuthorPage: View {
     let platform: UnifiedPlatform
     let author: UnifiedAuthor
-    @State var model: UnifiedFeedModel
+    let model: UnifiedFeedModel
 
     var body: some View {
         VStack(spacing: 0) {

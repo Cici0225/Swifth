@@ -24,17 +24,21 @@ struct UnifiedCommentList: View {
     /// （routeOwner 透传）；nil 时只读展示（旧调用兼容）。
     var provider: (any PlatformContentProvider)? = nil
     var post: UnifiedPost? = nil
+    /// batch18（反馈16）：倒数第5条哨兵提前预加载回调。
+    var onNearEnd: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("评论").font(.headline)
+        LazyVStack(alignment: .leading, spacing: 14) {
             if comments.isEmpty {
                 Text("暂无评论").font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(comments) { comment in
+            ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
                 UnifiedCommentThread(comment: comment,
                                      postAuthorID: postAuthorID,
                                      provider: provider, post: post)
+                    .onAppear {
+                        if index >= comments.count - 5 { onNearEnd?() }
+                    }
             }
         }
     }
@@ -55,8 +59,15 @@ struct UnifiedCommentThread: View {
     @State private var error: String?
 
     private var total: Int { comment.counts.comments ?? comment.replies.count }
-    private var hasMore: Bool {
-        provider?.supportsChildComments == true && total > comment.replies.count
+    /// batch18（反馈17）：预览已含全部时也能展开看超 2 条部分；
+    /// 需拉取才算 hasMore（决定是否请求 childComments）。
+    private var canExpand: Bool { shown.count > 2 || total > shown.count }
+    private var needsFetch: Bool {
+        provider?.supportsChildComments == true && total > shown.count
+    }
+    private var authorReplied: Bool {
+        !postAuthorID.isEmpty && postAuthorID != "0"
+            && shown.contains { $0.author.id == postAuthorID }
     }
     private var shown: [UnifiedComment] {
         var seen = Set<String>()
@@ -65,19 +76,24 @@ struct UnifiedCommentThread: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             UnifiedCommentRow(comment: comment, postAuthorID: postAuthorID,
-                              provider: provider, post: post)
-            if !shown.isEmpty || hasMore {
+                              provider: provider, post: post,
+                              authorRepliedOverride: authorReplied)
+            if !shown.isEmpty || canExpand {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(expanded ? shown : Array(shown.prefix(2))) { reply in
                         UnifiedCommentRow(comment: reply, postAuthorID: postAuthorID,
                                           provider: provider, post: post)
                     }
-                    if hasMore {
+                    if canExpand {
                         DisclosureGroup(isExpanded: $expanded) {
                             VStack(alignment: .leading, spacing: 8) {
                                 if loading { ProgressView() }
                                 if let error {
-                                    Text(error).font(.caption).foregroundStyle(.red)
+                                    HStack(spacing: 8) {
+                                        Text(error).font(.caption).foregroundStyle(.red)
+                                        Button("重试") { Task { await load() } }
+                                            .font(.caption.weight(.semibold))
+                                    }
                                 }
                                 if nextCursor != nil && !loading {
                                     Button("加载更多回复") { Task { await load() } }
@@ -85,11 +101,14 @@ struct UnifiedCommentThread: View {
                                 }
                             }
                         } label: {
-                            Text(expanded ? "收起回复" : "展开 \(total) 条回复")
+                            Text(expanded ? "收起回复"
+                                 : "展开全部 \(total) 条回复")
                                 .font(.caption.weight(.semibold))
                         }
                         .onChange(of: expanded) { _, on in
-                            if on && loaded.isEmpty { Task { await load() } }
+                            if on && needsFetch && loaded.isEmpty {
+                                Task { await load() }
+                            }
                         }
                     }
                 }
@@ -115,6 +134,8 @@ struct UnifiedCommentRow: View {
     var postAuthorID: String = ""
     var provider: (any PlatformContentProvider)? = nil
     var post: UnifiedPost? = nil
+    /// batch18（反馈17）：Thread 按预览+展开数据判定后传入。
+    var authorRepliedOverride: Bool? = nil
 
     @State private var isLiked: Bool
     @State private var likeCount: Int?
@@ -124,11 +145,13 @@ struct UnifiedCommentRow: View {
     init(comment: UnifiedComment,
          postAuthorID: String = "",
          provider: (any PlatformContentProvider)? = nil,
-         post: UnifiedPost? = nil) {
+         post: UnifiedPost? = nil,
+         authorRepliedOverride: Bool? = nil) {
         self.comment = comment
         self.postAuthorID = postAuthorID
         self.provider = provider
         self.post = post
+        self.authorRepliedOverride = authorRepliedOverride
         _isLiked = State(initialValue: comment.viewerState.isLiked)
         _likeCount = State(initialValue: comment.counts.likes)
     }
@@ -143,7 +166,8 @@ struct UnifiedCommentRow: View {
     }
 
     private var postAuthorReplied: Bool {
-        !postAuthorID.isEmpty && postAuthorID != "0"
+        if let authorRepliedOverride { return authorRepliedOverride }
+        return !postAuthorID.isEmpty && postAuthorID != "0"
             && comment.replies.contains { $0.author.id == postAuthorID }
     }
 
@@ -196,7 +220,7 @@ struct UnifiedCommentRow: View {
             || likeCount != nil || canLike || replyCount != nil {
             HStack(spacing: 8) {
                 if postAuthorReplied {
-                    Text("楼主回复了")
+                    Text("作者回复了")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                 }

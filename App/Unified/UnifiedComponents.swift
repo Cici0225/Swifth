@@ -46,7 +46,7 @@ struct UnifiedAuthorHeader: View {
                     Text(post.id.platform.rawValue)
                         .font(.caption2).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .glassEffect(.regular, in: Capsule())
+                        .background(.secondary.opacity(0.12), in: Capsule())
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -87,7 +87,8 @@ struct UnifiedActionBar: View {
     var isTogglingCollect = false
 
     var body: some View {
-        HStack(spacing: 28) {
+        // batch18（反馈9）：三键等宽占满整行、各自居中。
+        HStack(spacing: 0) {
             commentButton
             if post.id.platform == .zhihu {
                 actionButton(
@@ -114,14 +115,15 @@ struct UnifiedActionBar: View {
                 busy: isTogglingCollect,
                 label: post.viewerState.isCollected ? "取消收藏" : "收藏",
                 action: onCollect)
-            Spacer()
         }
     }
 
     @ViewBuilder
     private var commentButton: some View {
         if let commentLinkPost {
-            NavigationLink(value: commentLinkPost.freshPushCopy()) {
+            // 反馈9：评论键进详情直接定位评论头。
+            NavigationLink(value: UnifiedPostRoute(
+                post: commentLinkPost.freshPushCopy(), anchor: .comments)) {
                 actionLabel(icon: "bubble.right",
                             count: post.counts.comments, active: false)
             }
@@ -146,6 +148,7 @@ struct UnifiedActionBar: View {
         }
         .font(.footnote)
         .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
 

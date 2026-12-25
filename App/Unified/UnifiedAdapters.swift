@@ -194,7 +194,8 @@ enum UnifiedLocalFavorites {
 enum UnifiedHotCommentCache {
     private struct Entry { var hot: UnifiedHotComment?; var expires: Date }
     private static let lock = NSLock()
-    private static var entries: [String: Entry] = [:]
+    // NSLock 全程守护，nonisolated(unsafe) 过 Swift6 并发检查。
+    private nonisolated(unsafe) static var entries: [String: Entry] = [:]
     private static func key(for post: UnifiedPost) -> String {
         "\(post.id.platform.rawValue)|\(post.routeOwner)|\(post.id.rawID)"
     }

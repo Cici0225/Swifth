@@ -31,6 +31,19 @@ struct ZhihuProvider: PlatformContentProvider {
         post.counts.favorites = detail.favoriteCount
         // batch14：问题关注/连续阅读/视频播放标识进统一详情。
         post.questionID = detail.questionID ?? detail.summary.questionID
+        // batch17：summary 未带问题时补建问题卡；已有卡补统计。
+        if post.topics.isEmpty, let qid = post.questionID, !qid.isEmpty,
+           let title = post.title, !title.isEmpty {
+            post.topics = [UnifiedTopicRef(
+                name: title, rawID: qid,
+                answers: detail.summary.answerCount > 0 ? detail.summary.answerCount : nil,
+                followers: detail.summary.followerCount > 0 ? detail.summary.followerCount : nil)]
+        } else if var topic = post.topics.first {
+            if topic.answers == nil, detail.summary.answerCount > 0 { topic.answers = detail.summary.answerCount }
+            if topic.followers == nil, detail.summary.followerCount > 0 { topic.followers = detail.summary.followerCount }
+            post.topics = [topic]
+        }
+        if detail.favoriteCount == 0 { post.counts.favorites = nil }
         post.viewerState.isFollowingQuestion = detail.isFollowingQuestion
         if let videoID = detail.summary.videoID {
             post.videoRef = Self.videoRef(
@@ -58,6 +71,13 @@ struct ZhihuProvider: PlatformContentProvider {
     }
 
     var supportsCommentLike: Bool { true }
+    var supportsChildComments: Bool { true }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage {
+        // Core child_comment 无游标，只回首页如实 nextCursor=nil。
+        let items = try await service.childComments(commentID: comment.id)
+        return CommentsPage(comments: items.map(Self.unifiedComment))
+    }
 
     /// batch16-b（反馈5）：评论赞真接口（Core setCommentLiked
     /// 此前无统一层入口）。
@@ -345,7 +365,7 @@ struct ZhihuProvider: PlatformContentProvider {
             body: RichText(parsing: c.text),
             createdAt: c.createdAt,
             counts: UnifiedCounts(
-                comments: c.children.isEmpty ? nil : c.children.count,
+                comments: c.childCount > 0 ? c.childCount : (c.children.isEmpty ? nil : c.children.count),
                 likes: c.likeCount),
             viewerState: UnifiedViewerState(isLiked: c.liked),
             replies: c.children.map(unifiedComment),

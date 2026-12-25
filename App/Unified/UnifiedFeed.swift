@@ -9,21 +9,98 @@ import SwiftUI
 final class UnifiedFeedModel {
     var posts: [UnifiedPost] = []
     var degradedNote: String? = nil
-    var isLoading = false
+    // batch17：初值 true，首屏不闪「暂无内容」。
+    var isLoading = true
     var errorMessage: String? = nil
     private let loadPage: @Sendable () async -> FeedPage
+    private var hotTask: Task<Void, Never>?
+    private var generation = 0
+    private var isRefreshing = false
 
     init(loadPage: @escaping @Sendable () async -> FeedPage) {
         self.loadPage = loadPage
     }
 
     func refresh() async {
-        guard !isLoading else { return }
+        guard !isRefreshing else { return }
+        isRefreshing = true
         isLoading = true
-        defer { isLoading = false }
+        defer { isLoading = false; isRefreshing = false }
         let page = await loadPage()
-        posts = page.posts
+        generation += 1
+        // batch17：按 id+owner 去重保首条（聚合重复帖防 ForEach 撞身份）；
+        // 缓存命中的热评同步贴上，刷新不闪烁消失。
+        var seen = Set<String>()
+        posts = page.posts.compactMap { post in
+            let key = "\(post.id.key)|\(post.routeOwner)"
+            guard seen.insert(key).inserted else { return nil }
+            var post = post
+            if post.hotComment == nil {
+                post.hotComment = UnifiedHotCommentCache.lookup(post).hot
+            }
+            return post
+        }
         degradedNote = page.degradedNote
+        hotTask?.cancel()
+        let gen = generation
+        hotTask = Task { await loadHotComments(generation: gen) }
+    }
+
+    /// 详情返回时把详情回填进缓存的热评贴回列表。
+    func applyCachedHotComments() {
+        for i in posts.indices where posts[i].hotComment == nil {
+            posts[i].hotComment = UnifiedHotCommentCache.lookup(posts[i]).hot
+        }
+    }
+
+    private enum HotResult: Sendable { case found(UnifiedHotComment), none, failed }
+
+    /// batch17 热评预取：帖先上屏后到；并发上限 3、单批上限 24
+    /// 防非官方接口风控；零评论/已有/缓存命中不发请求；失败静默
+    /// 60 秒负缓存。贴吧/X 为首屏赞最高近似（见 pick）。
+    private func loadHotComments(generation gen: Int) async {
+        let targets = Array(posts.filter {
+            $0.hotComment == nil && ($0.counts.comments ?? 1) > 0
+                && !UnifiedHotCommentCache.lookup($0).hit
+        }.prefix(24))
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: (UnifiedPost, HotResult).self) { group in
+            var iterator = targets.makeIterator()
+            func enqueueNext() {
+                guard let post = iterator.next() else { return }
+                group.addTask { (post, await Self.fetchHotComment(post)) }
+            }
+            for _ in 0..<min(3, targets.count) { enqueueNext() }
+            for await (post, result) in group {
+                enqueueNext()
+                switch result {
+                case .found(let hot): UnifiedHotCommentCache.store(hot, for: post)
+                case .none: UnifiedHotCommentCache.store(nil, for: post)
+                case .failed: UnifiedHotCommentCache.store(nil, for: post, ttl: 60)
+                }
+                guard gen == generation, !Task.isCancelled else { continue }
+                if case .found(let hot) = result {
+                    for i in posts.indices
+                    where posts[i].id == post.id
+                        && posts[i].routeOwner == post.routeOwner {
+                        posts[i].hotComment = hot
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func fetchHotComment(_ post: UnifiedPost) async -> HotResult {
+        let provider = UnifiedProviderRegistry.provider(for: post.id.platform)
+        do {
+            let page = try await provider.commentsPage(
+                postID: post.id, routeOwner: post.routeOwner,
+                authorID: post.author.id, cursor: nil)
+            if let hot = UnifiedHotComment.pick(from: page.comments, platform: post.id.platform) {
+                return .found(hot)
+            }
+            return .none
+        } catch { return .failed }
     }
 }
 
@@ -70,6 +147,7 @@ struct UnifiedFeedView: View {
         } action: { _, offset in
             onScrollOffset?(offset)
         }
+        .onAppear { model.applyCachedHotComments() }
         .refreshable { await model.refresh() }
         .task { if model.posts.isEmpty { await model.refresh() } }
         .navigationDestination(for: UnifiedPost.self) { post in

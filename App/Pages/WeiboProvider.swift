@@ -74,6 +74,15 @@ struct WeiboProvider: PlatformContentProvider {
 
     var collectRequiresLogin: Bool { false }
     var supportsCommentLike: Bool { true }
+    var supportsChildComments: Bool { true }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage {
+        let page = try await service.commentRepliesPage(
+            commentID: comment.id, authorID: post.author.id,
+            owner: post.routeOwner, cursor: cursor)
+        return CommentsPage(comments: page.items.map(Self.unifiedComment),
+                            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
 
     /// batch16-c 详情话题卡统计（阅读/讨论），失败返回 nil 隐藏。
     func topicStats(name: String) async -> UnifiedTopicRef? {

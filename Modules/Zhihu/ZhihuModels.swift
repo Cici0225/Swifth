@@ -185,6 +185,7 @@ public struct ZhihuCommentSummary: Hashable, Sendable, Identifiable {
     public var replyToName: String? = nil
     public var authorTag: String? = nil
     public var children: [ZhihuCommentSummary] = []
+    public var childCount: Int = 0
     public init() {}
 }
 

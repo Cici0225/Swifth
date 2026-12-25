@@ -66,6 +66,11 @@ protocol PlatformContentProvider: Sendable {
     /// 视频播放地址解析（反馈8）：direct 直链默认实现，
     /// 知乎覆盖走 play_info。解析不到抛错，UI 如实显示。
     func resolveVideoURL(ref: String) async throws -> URL
+    /// batch17 楼中楼：子回复展开。传整帖+整评论（贴吧需
+    /// thread/forum/post、微博需作者/owner、X 需 owner）。
+    var supportsChildComments: Bool { get }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage
 }
 
 extension PlatformContentProvider {
@@ -106,6 +111,12 @@ extension PlatformContentProvider {
                          liked: Bool) async throws
     {
         throw UnifiedError.unsupported("该平台暂不支持评论点赞")
+    }
+    var supportsChildComments: Bool { false }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage
+    {
+        throw UnifiedError.unsupported("该平台暂不支持展开回复")
     }
     func resolveVideoURL(ref: String) async throws -> URL {
         let parts = ref.split(separator: "|", maxSplits: 1).map(String.init)
@@ -177,6 +188,32 @@ enum UnifiedLocalFavorites {
     }
 }
 
+
+/// batch17 热评第一进程内缓存：feed 预取与详情回填共用，
+/// 刷新/切 tab/详情返回不重复请求。失败短缓存防锤接口。
+enum UnifiedHotCommentCache {
+    private struct Entry { var hot: UnifiedHotComment?; var expires: Date }
+    private static let lock = NSLock()
+    private static var entries: [String: Entry] = [:]
+    private static func key(for post: UnifiedPost) -> String {
+        "\(post.id.platform.rawValue)|\(post.routeOwner)|\(post.id.rawID)"
+    }
+    static func lookup(_ post: UnifiedPost) -> (hit: Bool, hot: UnifiedHotComment?) {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = entries[key(for: post)], e.expires > Date() else { return (false, nil) }
+        return (true, e.hot)
+    }
+    static func store(_ hot: UnifiedHotComment?, for post: UnifiedPost, ttl: TimeInterval = 600) {
+        lock.lock(); defer { lock.unlock() }
+        if entries.count > 500 {
+            let now = Date()
+            entries = entries.filter { $0.value.expires > now }
+            if entries.count > 500 { entries.removeAll() }
+        }
+        entries[key(for: post)] = Entry(hot: hot, expires: Date().addingTimeInterval(ttl))
+    }
+}
+
 enum UnifiedError: Error, Sendable {
     case unsupported(String)
     case notLoggedIn(UnifiedPlatform)
@@ -220,22 +257,36 @@ struct AggregateFeedSource: Sendable {
     var providers: [UnifiedPlatform: any PlatformContentProvider] = [:]
 
     func feed(mode: FeedMode) async -> FeedPage {
+        // batch17：三平台并发拉取（此前串行 await 叠加延迟）。
+        let platforms = [UnifiedPlatform.weibo, .tieba, .zhihu]
+            .filter { !(mode == .following && $0 == .tieba) }
+        let results = await withTaskGroup(
+            of: (UnifiedPlatform, [UnifiedPost], String?).self
+        ) { group in
+            for platform in platforms {
+                guard let provider = providers[platform] else {
+                    group.addTask { (platform, [], "\(platform.rawValue)未接入") }
+                    continue
+                }
+                group.addTask {
+                    do {
+                        let posts = try await provider.feed(mode: mode, cursor: nil).posts
+                        return (platform, posts, nil)
+                    } catch {
+                        return (platform, [], "\(platform.rawValue)加载失败")
+                    }
+                }
+            }
+            var collected: [(UnifiedPlatform, [UnifiedPost], String?)] = []
+            for await result in group { collected.append(result) }
+            return collected
+        }
         var all: [UnifiedPost] = []
         var notes: [String] = []
-        for platform in [UnifiedPlatform.weibo, .tieba, .zhihu] {
-            // batch16-d（E-04）：贴吧无关注流接口，聚合关注流
-            // 跳过贴吧且不报降级，避免恒显「贴吧加载失败」；
-            // 贴吧单选关注页空态在 HomePage.feed。
-            if mode == .following, platform == .tieba { continue }
-            guard let provider = providers[platform] else {
-                notes.append("\(platform.rawValue)未接入")
-                continue
-            }
-            do {
-                all += try await provider.feed(mode: mode, cursor: nil).posts
-            } catch {
-                notes.append("\(platform.rawValue)加载失败")
-            }
+        for platform in platforms {
+            guard let result = results.first(where: { $0.0 == platform }) else { continue }
+            all += result.1
+            if let note = result.2 { notes.append(note) }
         }
         all.sort { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         return FeedPage(posts: all, degradedNote: notes.isEmpty ? nil : notes.joined(separator: "、"))

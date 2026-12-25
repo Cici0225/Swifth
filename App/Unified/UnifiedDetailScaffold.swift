@@ -40,6 +40,7 @@ struct UnifiedDetailView: View {
     @State private var isFollowing: Bool
     @State private var showingMore = false
     @State private var actionMessage: String?
+    @State private var isTogglingFollow = false
 
     private enum LoadState: Equatable {
         case idle, loading, loaded
@@ -127,10 +128,6 @@ struct UnifiedDetailView: View {
                     Divider()
                     commentsSection
                         .id("unified-comments")
-                    if let actionMessage {
-                        Text(actionMessage).font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 .padding(16)
             }
@@ -144,6 +141,16 @@ struct UnifiedDetailView: View {
             set: { if !$0 { browserIndex = nil } })) {
             UnifiedImageBrowser(media: topImages,
                                 initialIndex: browserIndex ?? 0)
+        }
+        .alert("提示", isPresented: Binding(
+            get: { actionMessage != nil },
+            set: { if !$0 { actionMessage = nil } })) {
+            Button("好", role: .cancel) { actionMessage = nil }
+        } message: {
+            Text(actionMessage ?? "")
+        }
+        .onChange(of: topImages.count) { _, count in
+            if imageIndex >= count { imageIndex = max(0, count - 1) }
         }
         .alert("提示", isPresented: Binding(
             get: { actions.alertMessage != nil },
@@ -191,6 +198,8 @@ struct UnifiedDetailView: View {
             }
             .buttonStyle(.glassProminent)
             .font(.footnote.weight(.semibold))
+            .disabled(isTogglingFollow)
+            .opacity(isTogglingFollow ? 0.5 : 1)
             Button { showingMore = true } label: {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.semibold))
@@ -309,8 +318,12 @@ struct UnifiedDetailView: View {
         VStack(spacing: 16) {
             HStack(spacing: 0) {
                 moreItem("复制", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = fullText
-                    actionMessage = "已复制全文"
+                    if fullText.isEmpty {
+                        actionMessage = "无可复制文本"
+                    } else {
+                        UIPasteboard.general.string = fullText
+                        actionMessage = "已复制全文"
+                    }
                     showingMore = false
                 }
                 // 收藏与三键同走 UnifiedActionModel（乐观/
@@ -322,7 +335,8 @@ struct UnifiedDetailView: View {
                     showingMore = false
                     Task { await actions.toggleCollect() }
                 }
-                moreItem("屏蔽", systemImage: "person.slash") {
+                moreItem(isBlocked ? "取消屏蔽" : "屏蔽",
+                         systemImage: "person.slash") {
                     blockAuthor()
                     showingMore = false
                 }
@@ -471,11 +485,12 @@ struct UnifiedDetailView: View {
                 cursor: reset ? nil : nextCommentCursor)
             if reset {
                 loadedComments = page.comments
-                // 反馈7：热评第一条回填（数据真值，不编造）。
-                if let first = page.comments.first {
-                    actions.setHotCommentIfMissing(
-                        UnifiedHotComment(comment: first))
-                }
+                // batch17：热评同 feed pick 口径并写共享缓存，
+                // 返回列表 onAppear 贴回卡片（此前贴吧回填 2 楼）。
+                let hot = UnifiedHotComment.pick(
+                    from: page.comments, platform: post.id.platform)
+                actions.setHotCommentIfMissing(hot)
+                if let hot { UnifiedHotCommentCache.store(hot, for: post) }
             } else {
                 let known = Set(loadedComments.map(\.id))
                 loadedComments += page.comments.filter {
@@ -586,7 +601,25 @@ struct UnifiedDetailView: View {
         }
     }
 
+    private var isBlocked: Bool {
+        UnifiedFilterStore.load().blockedAuthorIDs.contains(
+            "\(currentPost.id.platform.rawValue):\(currentPost.author.id)")
+    }
+
     private func toggleFollow() async {
+        guard !isTogglingFollow else { return }
+        isTogglingFollow = true
+        defer { isTogglingFollow = false }
+        let account = await provider.account()
+        guard account.isLoggedIn else {
+            actionMessage = "未登录\(currentPost.id.platform.rawValue)，请先在「我的」登录后重试"
+            return
+        }
+        if let selfID = account.author?.id, !selfID.isEmpty,
+           selfID == currentPost.author.id {
+            actionMessage = "不能关注自己"
+            return
+        }
         do {
             try await provider.setFollowingAuthor(
                 currentPost.author, routeOwner: currentPost.routeOwner,
@@ -605,11 +638,15 @@ struct UnifiedDetailView: View {
         }
         var rules = UnifiedFilterStore.load()
         let key = "\(currentPost.id.platform.rawValue):\(currentPost.author.id)"
-        if !rules.blockedAuthorIDs.contains(key) {
+        if rules.blockedAuthorIDs.contains(key) {
+            rules.blockedAuthorIDs.removeAll { $0 == key }
+            UnifiedFilterStore.save(rules)
+            actionMessage = "已取消屏蔽 \(currentPost.author.name)"
+        } else {
             rules.blockedAuthorIDs.append(key)
             UnifiedFilterStore.save(rules)
+            actionMessage = "已在 Swifth 中屏蔽 \(currentPost.author.name)"
         }
-        actionMessage = "已在 Swifth 中屏蔽 \(currentPost.author.name)"
     }
 }
 

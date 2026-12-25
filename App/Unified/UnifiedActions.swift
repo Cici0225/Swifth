@@ -47,7 +47,21 @@ final class UnifiedActionModel {
         // 合并 batch16-c：详情映射缺话题/杂项时保留 feed 真值，
         // 话题卡与顶栏下行不因详情刷新消失。
         if merged.topics.isEmpty { merged.topics = post.topics }
+        else {
+            // batch17：详情话题卡无统计时保留 feed 已有统计，不冲掉。
+            for i in merged.topics.indices {
+                guard let old = post.topics.first(where: { $0.name == merged.topics[i].name }) else { continue }
+                if merged.topics[i].reads == nil { merged.topics[i].reads = old.reads }
+                if merged.topics[i].discussions == nil { merged.topics[i].discussions = old.discussions }
+                if merged.topics[i].answers == nil { merged.topics[i].answers = old.answers }
+                if merged.topics[i].followers == nil { merged.topics[i].followers = old.followers }
+                if merged.topics[i].members == nil { merged.topics[i].members = old.members }
+                if merged.topics[i].posts == nil { merged.topics[i].posts = old.posts }
+                if merged.topics[i].avatarURL == nil { merged.topics[i].avatarURL = old.avatarURL }
+            }
+        }
         if merged.metaText == nil { merged.metaText = post.metaText }
+        if merged.questionID?.isEmpty != false { merged.questionID = post.questionID }
         post = merged
     }
 
@@ -64,17 +78,22 @@ final class UnifiedActionModel {
 
     func toggleLike() async {
         guard !isTogglingLike else { return }
-        let target = !isLiked
-        guard await ensureLoggedIn() else { return }
+        // batch17：先置 busy 再查登录，防检查期双击双请求。
         isTogglingLike = true
         defer { isTogglingLike = false }
-        let snapshot = post
+        let target = !isLiked
+        guard await ensureLoggedIn() else { return }
+        let snapshotState = post.viewerState
+        let snapshotCounts = post.counts
         applyLike(target)
         do {
             try await provider.setLiked(
                 postID: post.id, routeOwner: post.routeOwner, liked: target)
         } catch {
-            post = snapshot
+            post.viewerState.isLiked = snapshotState.isLiked
+            post.viewerState.vote = snapshotState.vote
+            post.counts.likes = snapshotCounts.likes
+            post.counts.upvotes = snapshotCounts.upvotes
             alertMessage = UnifiedErrorMessage.text(
                 for: error, platform: post.id.platform)
         }
@@ -82,13 +101,14 @@ final class UnifiedActionModel {
 
     func toggleCollect() async {
         guard !isTogglingCollect else { return }
+        isTogglingCollect = true
+        defer { isTogglingCollect = false }
         let target = !post.viewerState.isCollected
         if provider.collectRequiresLogin {
             guard await ensureLoggedIn() else { return }
         }
-        isTogglingCollect = true
-        defer { isTogglingCollect = false }
-        let snapshot = post
+        let snapshotCollected = post.viewerState.isCollected
+        let snapshotFavorites = post.counts.favorites
         post.viewerState.isCollected = target
         if let favorites = post.counts.favorites {
             post.counts.favorites = max(0, favorites + (target ? 1 : -1))
@@ -98,7 +118,8 @@ final class UnifiedActionModel {
                 postID: post.id, routeOwner: post.routeOwner,
                 collected: target)
         } catch {
-            post = snapshot
+            post.viewerState.isCollected = snapshotCollected
+            post.counts.favorites = snapshotFavorites
             alertMessage = UnifiedErrorMessage.text(
                 for: error, platform: post.id.platform)
         }

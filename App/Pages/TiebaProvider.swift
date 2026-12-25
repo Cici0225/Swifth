@@ -87,6 +87,19 @@ struct TiebaProvider: PlatformContentProvider {
             nextCursor: page.hasMore ? page.nextCursor : nil)
     }
 
+    var supportsChildComments: Bool { true }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage {
+        guard let threadID = Int64(post.id.rawID), let postID = Int64(comment.id) else {
+            throw UnifiedError.unsupported("楼层 ID 无效")
+        }
+        let forumID = (post.topics.first?.rawID ?? post.source?.rawID).flatMap(Int64.init)
+        let page = try await service.subposts(
+            threadID: threadID, forumID: forumID, postID: postID, cursor: cursor)
+        return CommentsPage(comments: page.items.map(Self.unifiedComment),
+                            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
+
     func search(query: String) async throws -> FeedPage {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return FeedPage() }
@@ -177,7 +190,10 @@ struct TiebaProvider: PlatformContentProvider {
         if let forumName = thread.forumName, !forumName.isEmpty {
             post.topics = [UnifiedTopicRef(
                 name: forumName,
-                rawID: thread.forumID.map(String.init))]
+                rawID: thread.forumID.map(String.init),
+                avatarURL: thread.forumAvatarURL,
+                members: thread.forumMemberCount,
+                posts: thread.forumThreadCount)]
         }
         return post
     }
@@ -219,7 +235,7 @@ struct TiebaProvider: PlatformContentProvider {
             body: RichText(parsing: post.plainText),
             createdAt: post.createdAt,
             counts: UnifiedCounts(
-                comments: post.subposts.isEmpty ? nil : post.subposts.count,
+                comments: max(post.subpostCount, post.subposts.count) > 0 ? max(post.subpostCount, post.subposts.count) : nil,
                 likes: post.likeCount),
             viewerState: UnifiedViewerState(isLiked: post.isLiked),
             replies: post.subposts.map(unifiedComment),

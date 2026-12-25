@@ -54,6 +54,9 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
     public var firstPostID: Int64?
     public var forumID: Int64?
     public var forumName: String?
+    public var forumAvatarURL: URL? = nil
+    public var forumMemberCount: Int? = nil
+    public var forumThreadCount: Int? = nil
     public var title: String?
     public var excerpt: String
     public var author: TiebaAuthorSummary
@@ -96,6 +99,7 @@ public struct TiebaPost: Identifiable, Hashable, Sendable, Codable {
     public var likeCount: Int?
     public var isLiked: Bool
     public var subposts: [TiebaPost]
+    public var subpostCount: Int = 0
 
     public init(id: Int64, threadID: Int64, floor: Int? = nil,
                 author: TiebaAuthorSummary, blocks: [TiebaContentBlock] = [],

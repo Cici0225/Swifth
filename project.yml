@@ -188,8 +188,6 @@ targets:
         # 视频画中画/后台播放（微博 Info.plist 原有声明）。
         INFOPLIST_KEY_UIBackgroundModes: audio
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于将图片保存到相册
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于选择要发布的图片
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于录制语音
         CODE_SIGN_STYLE: Automatic
 schemes:
   Swifth:

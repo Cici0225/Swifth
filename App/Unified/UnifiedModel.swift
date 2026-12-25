@@ -146,10 +146,9 @@ struct UnifiedViewerState: Hashable, Sendable, Codable {
 }
 
 /// batch16-b（反馈7 热评）：卡片下方热评第一条。
-/// 数据无则 nil、卡片不占位，禁止编造。当前四平台 feed
-/// summary 均无热评字段（已核 Weibo/X/Zhihu/Tieba summary），
-/// 仅详情评论加载后可由热评第一条回填（见详情页），
-/// feed 侧待 Core summary 带出后再映射。
+/// 数据无则 nil、卡片不占位，禁止编造。batch17：feed
+/// summary 无热评字段，改由 UnifiedFeedModel 有界预取评论
+/// 首屏选条（pick）+ 进程内缓存；详情回填同口径。
 struct UnifiedHotComment: Hashable, Sendable, Codable {
     var authorName: String
     var text: String
@@ -264,6 +263,19 @@ extension UnifiedHotComment {
         guard !text.isEmpty, !name.isEmpty else { return nil }
         self.init(authorName: name, text: text,
                   likeCount: comment.counts.likes)
+    }
+
+    /// batch17 选条：微博/知乎 commentsPage 本身热排取首条
+    /// 可渲染者；贴吧楼层升序、X 回复串序无服务端热排，
+    /// 取首屏页内赞最高一条近似（并列取靠前），不冒充全帖热评。
+    static func pick(from comments: [UnifiedComment],
+                     platform: UnifiedPlatform) -> UnifiedHotComment? {
+        let renderable = comments.compactMap { UnifiedHotComment(comment: $0) }
+        switch platform {
+        case .weibo, .zhihu: return renderable.first
+        case .tieba, .x:
+            return renderable.max { ($0.likeCount ?? 0) < ($1.likeCount ?? 0) }
+        }
     }
 }
 

@@ -95,6 +95,24 @@ struct XProvider: PlatformContentProvider {
 
     var collectRequiresLogin: Bool { false }
     var supportsCommentLike: Bool { true }
+    var supportsChildComments: Bool { true }
+    func childComments(post: UnifiedPost, comment: UnifiedComment,
+                       cursor: String?) async throws -> CommentsPage {
+        let page = try await service.repliesPage(
+            id: comment.id, owner: post.routeOwner, cursor: cursor)
+        return CommentsPage(
+            comments: page.items.map { item in
+                UnifiedComment(
+                    id: item.id, author: Self.unifiedAuthor(item),
+                    body: RichText(parsing: item.text),
+                    createdAt: item.createdAt,
+                    counts: UnifiedCounts(
+                        comments: item.repliesCount > 0 ? item.repliesCount : nil,
+                        likes: item.likesCount),
+                    viewerState: UnifiedViewerState(isLiked: item.liked))
+            },
+            nextCursor: page.hasMore ? page.nextCursor : nil)
+    }
 
     /// X 评论即回复帖，评论赞 = 对回复帖点赞（真接口）。
     func setCommentLiked(commentID: String, routeOwner: String,
@@ -231,8 +249,10 @@ struct XProvider: PlatformContentProvider {
             actionText: item.repostedByName.map { "\($0) 转发了" })
         // batch16-c：标签取帖内前 3 位横滑卡，其余标签拼
         // 副标题只显不可点；X 无标签统计，统计全 nil 隐藏。
+        var seenTags = Set<String>()
         let tags = post.body.segments.compactMap { segment -> String? in
-            if case .topic(let text) = segment { return text }
+            if case .topic(let text) = segment,
+               seenTags.insert(text).inserted { return text }
             return nil
         }
         if !tags.isEmpty {

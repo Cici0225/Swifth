@@ -365,6 +365,10 @@ final class TiebaLiveEngine {
         if summary.forumName == nil, page.forum.name.isEmpty == false {
             summary.forumName = page.forum.name
         }
+        // batch17：吧卡统计/头像详情响应已有，不再丢弃。
+        if page.forum.memberCount > 0 { summary.forumMemberCount = page.forum.memberCount }
+        if page.forum.threadCount > 0 { summary.forumThreadCount = page.forum.threadCount }
+        if summary.forumAvatarURL == nil { summary.forumAvatarURL = page.forum.avatarURL }
         let mainPost = page.mainPost ?? page.posts.first { $0.floor == 1 }
         if summary.firstPostID == nil, let mainPost {
             summary.firstPostID = Int64(exactly: mainPost.id)
@@ -386,7 +390,7 @@ final class TiebaLiveEngine {
         }
         // 主楼（1 楼）已在详情正文呈现，评论列表只回回复楼，避免重复。
         let items = threadPage.posts
-            .filter { $0.floor > 1 }
+            .filter { $0.floor != 1 } // batch17：只滤主楼，未知楼层 0 保留
             .map(TiebaLiveMapping.post)
         // ThreadPage 自带服务端 hasMore（PostMapper 由 data.page 填充），
         // 直接映射，不用条数猜（E-05 已解除部分）。

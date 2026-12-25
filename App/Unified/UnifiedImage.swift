@@ -113,7 +113,14 @@ struct UnifiedVideoView: View {
     @State private var revealed = false
 
     private var effectiveRef: String? { videoRef ?? media?.videoRef }
-    private var coverURL: URL? { media?.thumbnailURL ?? media?.url }
+    private var coverURL: URL? {
+        if let thumb = media?.thumbnailURL { return thumb }
+        // batch17：无封面时 url 可能是 mp4 直链，不当图片加载。
+        guard let url = media?.url,
+              !["mp4", "m3u8", "mov"].contains(url.pathExtension.lowercased())
+        else { return nil }
+        return url
+    }
     private var isSensitive: Bool { media?.isSensitive == true && !revealed }
 
     var body: some View {

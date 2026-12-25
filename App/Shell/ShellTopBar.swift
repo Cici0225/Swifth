@@ -141,6 +141,7 @@ struct ModuleTopBar<CapsuleContent: View, CircleButton: View>: View {
                                     .tint(Color.primary.opacity(0.10))
                                     .interactive(),
                                 in: Circle())
+                            .glassEffectID("topBarCircle", in: glassNamespace)
                             .overlay {
                                 Circle().strokeBorder(
                                     Color.primary.opacity(0.22),

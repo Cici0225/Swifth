@@ -100,7 +100,7 @@ enum TiebaLiveMapping {
     }
 
     static func post(_ post: Post) -> TiebaPost {
-        TiebaPost(
+        var result = TiebaPost(
             id: Int64(exactly: post.id) ?? 0,
             threadID: post.threadID,
             floor: post.floor > 0 ? post.floor : nil,
@@ -111,6 +111,8 @@ enum TiebaLiveMapping {
             isLiked: post.isLiked,
             subposts: post.previewSubposts.map { subpost($0, threadID: post.threadID) }
         )
+        result.subpostCount = post.subpostCount
+        return result
     }
 
     static func subpost(_ subpost: Subpost, threadID: Int64) -> TiebaPost {

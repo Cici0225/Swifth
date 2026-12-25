@@ -239,6 +239,7 @@ struct MyPage: View {
     @State private var settingsQuery = ""
     @State private var showingSettings = false
     @State private var accountNames: [UnifiedPlatform: String] = [:]
+    @State private var accountsLoaded = false
     @State private var loginPlatform: UnifiedPlatform?
     @State private var managePlatform: UnifiedPlatform?
 
@@ -277,7 +278,9 @@ struct MyPage: View {
                                 Text(platform.rawValue)
                                     .foregroundStyle(.primary)
                                 Spacer()
-                                Text(accountNames[platform] ?? "未登录")
+                                Text(accountsLoaded
+                                     ? (accountNames[platform] ?? "未登录")
+                                     : "检查中…")
                                     .foregroundStyle(.secondary)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
@@ -285,6 +288,7 @@ struct MyPage: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .disabled(!accountsLoaded)
                     }
                 }
                 // 账号下依次四入口（反馈3）。收藏/浏览记录现接
@@ -303,12 +307,12 @@ struct MyPage: View {
                     NavigationLink {
                         ZhihuCollectionsPage()
                     } label: {
-                        Label("我的收藏", systemImage: "star")
+                        Label("知乎收藏", systemImage: "star")
                     }
                     NavigationLink {
                         ZhihuHistoryPage()
                     } label: {
-                        Label("浏览记录",
+                        Label("知乎浏览记录",
                               systemImage: "clock.arrow.circlepath")
                     }
                     NavigationLink {
@@ -366,7 +370,12 @@ struct MyPage: View {
                                           systemImage: item.icon)
                                 }
                             } else {
-                                Label(item.title, systemImage: item.icon)
+                                HStack {
+                                    Label(item.title, systemImage: item.icon)
+                                    Spacer()
+                                    Text("未接入").font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -404,16 +413,19 @@ struct MyPage: View {
 
     private func refreshAccounts() async {
         // 顺序微博/贴吧/知乎/X，四平台都查真状态（batch16-d）。
-        let weibo = await WeiboProvider().account()
-        let tieba = await TiebaProvider().account()
-        let zhihu = await ZhihuProvider().account()
-        let x = await XProvider().account()
+        async let weibo = WeiboProvider().account()
+        async let tieba = TiebaProvider().account()
+        async let zhihu = ZhihuProvider().account()
+        async let x = XProvider().account()
+        let accounts = await [weibo, tieba, zhihu, x]
         var names: [UnifiedPlatform: String] = [:]
-        if let author = weibo.author { names[.weibo] = author.name }
-        if let author = tieba.author { names[.tieba] = author.name }
-        if let author = zhihu.author { names[.zhihu] = author.name }
-        if let author = x.author { names[.x] = author.name }
+        for account in accounts {
+            if let author = account.author {
+                names[account.platform] = author.name.isEmpty ? "已登录" : author.name
+            }
+        }
         accountNames = names
+        accountsLoaded = true
     }
 
     private func logout(_ platform: UnifiedPlatform) async {

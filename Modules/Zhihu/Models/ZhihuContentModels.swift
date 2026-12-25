@@ -359,9 +359,13 @@ struct ZhihuContentDetail: Hashable, Identifiable, Sendable {
         if kind == .answer {
             title = ZhihuHTML.plainText(json["question"]["title"].stringValue)
             questionID = json["question"]["id"].nonEmptyString
+            questionAnswerCount = json["question"]["answer_count"].int
+            questionFollowerCount = json["question"]["follower_count"].int
         } else {
             title = ZhihuHTML.plainText(json["title"].stringValue)
             questionID = nil
+            questionAnswerCount = nil
+            questionFollowerCount = nil
         }
         let voting = json["relationship"]["voting"].int
             ?? json["reaction"]["relation"]["vote"].string.map { $0.uppercased() == "UP" ? 1 : ($0.uppercased() == "DOWN" ? -1 : 0) }

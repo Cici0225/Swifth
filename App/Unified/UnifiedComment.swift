@@ -32,21 +32,80 @@ struct UnifiedCommentList: View {
                 Text("暂无评论").font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(comments) { comment in
-                UnifiedCommentRow(comment: comment,
-                                  postAuthorID: postAuthorID,
-                                  provider: provider, post: post)
-                if !comment.replies.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(comment.replies) { reply in
-                            UnifiedCommentRow(
-                                comment: reply,
-                                postAuthorID: postAuthorID,
-                                provider: provider, post: post)
+                UnifiedCommentThread(comment: comment,
+                                     postAuthorID: postAuthorID,
+                                     provider: provider, post: post)
+            }
+        }
+    }
+}
+
+
+/// batch17 楼中楼：预览先显 2 条，原生 DisclosureGroup 原地
+/// 展开拉全量（childComments 分页），无预览但总数>0 也可展开。
+struct UnifiedCommentThread: View {
+    let comment: UnifiedComment
+    var postAuthorID: String = ""
+    var provider: (any PlatformContentProvider)? = nil
+    var post: UnifiedPost? = nil
+    @State private var expanded = false
+    @State private var loaded: [UnifiedComment] = []
+    @State private var nextCursor: String?
+    @State private var loading = false
+    @State private var error: String?
+
+    private var total: Int { comment.counts.comments ?? comment.replies.count }
+    private var hasMore: Bool {
+        provider?.supportsChildComments == true && total > comment.replies.count
+    }
+    private var shown: [UnifiedComment] {
+        var seen = Set<String>()
+        return (comment.replies + loaded).filter { seen.insert($0.id).inserted }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            UnifiedCommentRow(comment: comment, postAuthorID: postAuthorID,
+                              provider: provider, post: post)
+            if !shown.isEmpty || hasMore {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(expanded ? shown : Array(shown.prefix(2))) { reply in
+                        UnifiedCommentRow(comment: reply, postAuthorID: postAuthorID,
+                                          provider: provider, post: post)
+                    }
+                    if hasMore {
+                        DisclosureGroup(isExpanded: $expanded) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if loading { ProgressView() }
+                                if let error {
+                                    Text(error).font(.caption).foregroundStyle(.red)
+                                }
+                                if nextCursor != nil && !loading {
+                                    Button("加载更多回复") { Task { await load() } }
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                        } label: {
+                            Text(expanded ? "收起回复" : "展开 \(total) 条回复")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .onChange(of: expanded) { _, on in
+                            if on && loaded.isEmpty { Task { await load() } }
                         }
                     }
-                    .padding(.leading, 44)
                 }
+                .padding(.leading, 44)
             }
+        }
+    }
+    private func load() async {
+        guard let provider, let post, !loading else { return }
+        loading = true; defer { loading = false }
+        do {
+            let page = try await provider.childComments(
+                post: post, comment: comment, cursor: nextCursor)
+            loaded += page.comments; nextCursor = page.nextCursor; error = nil
+        } catch {
+            self.error = UnifiedErrorMessage.text(for: error, platform: post.id.platform)
         }
     }
 }
@@ -79,11 +138,12 @@ struct UnifiedCommentRow: View {
     }
 
     private var isPostAuthor: Bool {
-        !postAuthorID.isEmpty && comment.author.id == postAuthorID
+        !postAuthorID.isEmpty && postAuthorID != "0"
+            && comment.author.id == postAuthorID
     }
 
     private var postAuthorReplied: Bool {
-        !postAuthorID.isEmpty
+        !postAuthorID.isEmpty && postAuthorID != "0"
             && comment.replies.contains { $0.author.id == postAuthorID }
     }
 
@@ -186,6 +246,8 @@ struct UnifiedCommentRow: View {
 
     private func toggleLike() async {
         guard let provider, let post, !isToggling else { return }
+        isToggling = true
+        defer { isToggling = false }
         let account = await provider.account()
         guard account.isLoggedIn else {
             alertMessage =
@@ -193,8 +255,6 @@ struct UnifiedCommentRow: View {
             return
         }
         let target = !isLiked
-        isToggling = true
-        defer { isToggling = false }
         let snapshotLiked = isLiked
         let snapshotCount = likeCount
         isLiked = target

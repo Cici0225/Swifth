@@ -385,7 +385,9 @@ final class ZhihuCoreEngine {
                     excerpt: "", author: detail.author,
                     createdTime: detail.createdTime,
                     imageURLs: Self.imageURLs(fromHTML: detail.html, cover: detail.titleImage),
-                    voteupCount: detail.voteupCount, commentCount: detail.commentCount)
+                    voteupCount: detail.voteupCount, commentCount: detail.commentCount,
+                    answerCount: detail.questionAnswerCount ?? 0,
+                    followerCount: detail.questionFollowerCount ?? 0)
                 result.bodyText = Self.bodyText(fromHTML: detail.html)
                 result.blocks = Self.bodyBlocks(fromHTML: detail.html, cover: detail.titleImage,
                     contentID: detail.id, contentType: kind.rawValue)
@@ -919,6 +921,7 @@ final class ZhihuCoreEngine {
             ? Date(timeIntervalSince1970: TimeInterval(comment.createdTime)) : nil
         item.replyToName = comment.replyToName
         item.authorTag = comment.authorTag
+        item.childCount = comment.childCommentCount
         item.children = comment.childComments.map(summary(from:))
         return item
     }

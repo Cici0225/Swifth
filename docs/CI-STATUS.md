@@ -12,3 +12,4 @@
 - run43（8f13cbc）排队未被 runner 接走取消，ci-retry 重触发验证 batch17。
 - 2026-12-25 08:43 CST：ci-retry 再推抢 runner，验证 batch17 同一代码，只修 bug、不加下阶段内容。
 - 2026-12-25 09:07 CST：ci-retry 重跑抢 runner，验证 batch17 同一代码，只修 bug、不加下阶段内容。
+- run46（d036acc，https://github.com/Cici0225/Swifth/actions/runs/51696228320）：15m3s 未被 hosted runner 接走（macOS arm64 容量），非编译错误、无 artifacts；2026-12-25 09:56 CST ci-retry 再推抢 runner 验证 batch17，只修 bug、不加下阶段。

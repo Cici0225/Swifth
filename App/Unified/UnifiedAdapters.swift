@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // 平台内容接口（批次1协议先行）：对照 Swift/App/UnifiedAdapters.swift，
 // 旧适配器直接依赖四平台模块类型；新仓改为协议注入，批次2贴吧、
@@ -192,26 +193,29 @@ enum UnifiedLocalFavorites {
 /// batch17 热评第一进程内缓存：feed 预取与详情回填共用，
 /// 刷新/切 tab/详情返回不重复请求。失败短缓存防锤接口。
 enum UnifiedHotCommentCache {
-    private struct Entry { var hot: UnifiedHotComment?; var expires: Date }
-    private static let lock = NSLock()
-    // NSLock 全程守护，nonisolated(unsafe) 过 Swift6 并发检查。
-    private nonisolated(unsafe) static var entries: [String: Entry] = [:]
+    private struct Entry: Sendable { var hot: UnifiedHotComment?; var expires: Date }
+    // run42 编译修：static var + NSLock 在 Swift 6 严格并发下
+    // 仍报 nonisolated global shared mutable state，改 Mutex
+    // （与贴吧 TiebaContentFilter 既有修法一致），语义不变。
+    private static let entries = Mutex<[String: Entry]>([:])
     private static func key(for post: UnifiedPost) -> String {
         "\(post.id.platform.rawValue)|\(post.routeOwner)|\(post.id.rawID)"
     }
     static func lookup(_ post: UnifiedPost) -> (hit: Bool, hot: UnifiedHotComment?) {
-        lock.lock(); defer { lock.unlock() }
-        guard let e = entries[key(for: post)], e.expires > Date() else { return (false, nil) }
-        return (true, e.hot)
+        entries.withLock { dict in
+            guard let e = dict[key(for: post)], e.expires > Date() else { return (false, nil) }
+            return (true, e.hot)
+        }
     }
     static func store(_ hot: UnifiedHotComment?, for post: UnifiedPost, ttl: TimeInterval = 600) {
-        lock.lock(); defer { lock.unlock() }
-        if entries.count > 500 {
-            let now = Date()
-            entries = entries.filter { $0.value.expires > now }
-            if entries.count > 500 { entries.removeAll() }
+        entries.withLock { dict in
+            if dict.count > 500 {
+                let now = Date()
+                dict = dict.filter { $0.value.expires > now }
+                if dict.count > 500 { dict.removeAll() }
+            }
+            dict[key(for: post)] = Entry(hot: hot, expires: Date().addingTimeInterval(ttl))
         }
-        entries[key(for: post)] = Entry(hot: hot, expires: Date().addingTimeInterval(ttl))
     }
 }
 

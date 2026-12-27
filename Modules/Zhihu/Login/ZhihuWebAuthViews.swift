@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 // 知乎登录宿主（batch10）：源 Views/Account/WebAuthViews.swift 改写为
@@ -17,11 +18,27 @@ public struct ZhihuWebLoginView: UIViewRepresentable {
     public func makeCoordinator() -> Coordinator { Coordinator(onCookies: onCookies) }
 
     public func makeUIView(context: Context) -> WKWebView {
+        // batch21 单实例守卫：同一 identity 重复 make 直接
+        // 返回已有实例，不叠加 WebView、不重复 load、不
+        // 重复注册 Cookie 观察者。
+        if let existing = context.coordinator.webView {
+            return existing
+        }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
-        configuration.websiteDataStore.httpCookieStore.add(context.coordinator)
+        webView.uiDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        // batch21：四平台统一按当前系统版本拼 Safari UA，
+        // 不再硬编码 iOS 18（部署目标 iOS 26，旧 UA 让站点
+        // 下发旧输入处理分支，X 重复输入嫌疑之一）。
+        webView.customUserAgent = Self.safariUserAgent
+        if !context.coordinator.didRegisterCookieObserver {
+            context.coordinator.didRegisterCookieObserver = true
+            configuration.websiteDataStore.httpCookieStore.add(context.coordinator)
+        }
         context.coordinator.webView = webView
         if let url = URL(string: "https://www.zhihu.com/signin?next=%2F") {
             webView.load(URLRequest(url: url))
@@ -29,21 +46,43 @@ public struct ZhihuWebLoginView: UIViewRepresentable {
         return webView
     }
 
-    public func updateUIView(_ webView: WKWebView, context: Context) {}
+    public func updateUIView(_ webView: WKWebView, context: Context) {
+        // 只同步最新闭包，不重载（batch21 与贴吧同口径）。
+        context.coordinator.onCookies = onCookies
+    }
 
-    /// batch12：视图拆除时注销 Cookie 观察者并停载。旧写法
-    /// 只 add 不 remove，Coordinator 被 cookieStore 强引用
-    /// 泄漏，关闭后仍收回调。
-    public func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    private static var safariUserAgent: String {
+        let version = UIDevice.current.systemVersion
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                + "Version/\(version) Safari/605.1.15"
+        }
+        let os = version.replacingOccurrences(of: ".", with: "_")
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) "
+            + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            + "Version/\(version) Mobile/15E148 Safari/604.1"
+    }
+
+    /// batch12：视图拆除时注销 Cookie 观察者并停载。
+    /// batch21：此前写成实例方法，UIViewRepresentable 的
+    /// dismantle 是 static 要求，实例版从不被 SwiftUI 调用
+    /// ——观察者从未注销、Coordinator 被 cookieStore 强
+    /// 引用泄漏。改 static 真拆除 + 空白页终止页面脚本。
+    public static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.websiteDataStore.httpCookieStore.remove(coordinator)
+        coordinator.didRegisterCookieObserver = false
         webView.navigationDelegate = nil
+        webView.uiDelegate = nil
         webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
         coordinator.webView = nil
     }
 
-    public final class Coordinator: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
-        let onCookies: @MainActor ([String: String]) -> Void
+    public final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+        var onCookies: @MainActor ([String: String]) -> Void
         weak var webView: WKWebView?
+        var didRegisterCookieObserver = false
         private var delivered = false
         private let deliveredLock = NSLock()
 
@@ -66,6 +105,20 @@ public struct ZhihuWebLoginView: UIViewRepresentable {
         ) {
             // 知乎网页会尝试唤起 zhihu:// 打开官方 App，直接拦截。
             decisionHandler(navigationAction.request.url?.scheme == "zhihu" ? .cancel : .allow)
+        }
+
+        /// batch21：新窗口请求同实例内加载，不新建 WebView。
+        public func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            let scheme = navigationAction.request.url?.scheme?.lowercased()
+            if scheme == "https" || scheme == "http" {
+                webView.load(navigationAction.request)
+            }
+            return nil
         }
 
         private func check(_ store: WKHTTPCookieStore) {
@@ -107,8 +160,9 @@ public struct ZhihuVerificationView: View {
 
     public var body: some View {
         NavigationStack {
+            // batch21：不 ignoresSafeArea(.bottom)，键盘时
+            // 安全区收缩 WebView，防 viewport 反复变化。
             ZhihuVerificationWebView(url: url, store: store)
-                .ignoresSafeArea(edges: .bottom)
                 .navigationTitle("安全验证")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -149,7 +203,17 @@ private struct ZhihuVerificationWebView: UIViewRepresentable {
     let url: URL
     let store: WKWebsiteDataStore
 
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        weak var webView: WKWebView?
+    }
+
     func makeUIView(context: Context) -> WKWebView {
+        // batch21 单实例守卫，同登录宿主。
+        if let existing = context.coordinator.webView {
+            return existing
+        }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -167,6 +231,7 @@ private struct ZhihuVerificationWebView: UIViewRepresentable {
             group.enter()
             store.httpCookieStore.setCookie(cookie) { group.leave() }
         }
+        context.coordinator.webView = webView
         group.notify(queue: .main) {
             webView.load(URLRequest(url: url))
         }
@@ -175,7 +240,12 @@ private struct ZhihuVerificationWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
-    func dismantleUIView(_ webView: WKWebView, coordinator: ()) {
+    // batch21：此前实例版 dismantle 从不被调用，改 static。
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
         webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+        coordinator.webView = nil
     }
 }

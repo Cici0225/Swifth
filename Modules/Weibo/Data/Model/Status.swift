@@ -63,6 +63,11 @@ struct Status: Sendable, Hashable, Identifiable {
     var video: VideoInfo? = nil
     /// A link preview (topic, live stream, …) shown when there is no media.
     var pageCard: PageCard? = nil
+    /// batch27：投票（vote_info/poll_info/page_info 投票卡），无则 nil。
+    var poll: PollInfo? = nil
+    /// batch28：疑似投票但未解析出选项时的字段形状
+    /// （只键名/类型无值），供诊断日志定位服务端形状。
+    var pollDiagShape: String? = nil
     private var retweetedBox: [Status] = []
     var repostsCount = 0
     var commentsCount = 0
@@ -84,6 +89,7 @@ struct Status: Sendable, Hashable, Identifiable {
         source: String? = nil, region: String? = nil, text: String = "", plainText: String? = nil,
         urls: [URLEntity] = [], pics: [PicInfo] = [], picCount: Int? = nil,
         mixedMedia: [MixedMedia] = [], video: VideoInfo? = nil, pageCard: PageCard? = nil,
+        poll: PollInfo? = nil, pollDiagShape: String? = nil,
         retweeted: Status? = nil, repostsCount: Int = 0, commentsCount: Int = 0,
         likesCount: Int = 0, liked: Bool = false, isAd: Bool = false, pinned: Bool = false,
         activity: String? = nil, visibility: StatusVisibility = .public
@@ -102,6 +108,8 @@ struct Status: Sendable, Hashable, Identifiable {
         self.mixedMedia = mixedMedia
         self.video = video
         self.pageCard = pageCard
+        self.poll = poll
+        self.pollDiagShape = pollDiagShape
         self.retweetedBox = retweeted.map { [$0] } ?? []
         self.repostsCount = repostsCount
         self.commentsCount = commentsCount
@@ -163,6 +171,8 @@ struct Status: Sendable, Hashable, Identifiable {
             mixedMedia: (map["mix_media_info"]?["items"]?.objects ?? []).compactMap(MixedMedia.from),
             video: VideoInfo.from(pageInfo: pageInfo),
             pageCard: PageCard.from(pageInfo: pageInfo, urlStruct: urlStruct),
+            poll: PollInfo.from(map, pageInfo: pageInfo),
+            pollDiagShape: PollInfo.diagShape(map, pageInfo: pageInfo),
             retweeted: from(map["retweeted_status"], parentURLs: ownURLs, parentPage: pageInfo),
             repostsCount: Int(map["reposts_count"]?.int ?? 0),
             commentsCount: Int(map["comments_count"]?.int ?? 0),
@@ -342,6 +352,159 @@ enum MixedMedia: Sendable, Hashable {
         case "video": return VideoInfo.from(pageInfo: data).map(MixedMedia.video)
         default: return nil
         }
+    }
+}
+
+/// batch27：微博投票。服务端形状多变（vote_info/poll_info/
+/// page_info object_type=vote 等），防御式多路解析：选项
+/// 数组键 options/items/choices/vote_options，选项文案键
+/// title/text/content/name，票数键 vote_count/count/votes/
+/// num/participant_count。解析不出选项返回 nil 不占位，
+/// 票数缺失 nil 不编造。
+struct PollInfo: Sendable, Hashable {
+    struct Option: Sendable, Hashable {
+        var text: String
+        var votes: Int? = nil
+    }
+    var title: String? = nil
+    var options: [Option] = []
+    var totalVotes: Int? = nil
+
+    static func from(_ map: JSON, pageInfo: JSON?) -> PollInfo? {
+        // batch28（反馈9 投票卡没显示）：此前只查顶层
+        // vote_info/poll_info/vote/poll 与 page_info 投票
+        // 类型，服务端把投票嵌在 url_struct/card_info/
+        // object_info 等深层或换键名时漏检。改全树递归
+        // 找投票容器：键名含 vote/poll 的对象、或含
+        // options 类数组的对象（限深 4 防误报正文结构）。
+        var containers: [JSON] = []
+        collect(from: map, depth: 0, into: &containers)
+        if let pageInfo {
+            collect(from: pageInfo, depth: 0, into: &containers)
+        }
+        for container in containers {
+            if let poll = parse(container) { return poll }
+        }
+        return nil
+    }
+
+    private static func collect(from json: JSON, depth: Int,
+                                into containers: inout [JSON]) {
+        guard depth <= 4, let object = json.object else {
+            if depth <= 4, let array = json.array {
+                for item in array {
+                    collect(from: item, depth: depth + 1,
+                            into: &containers)
+                }
+            }
+            return
+        }
+        let keys = object.keys.map { $0.lowercased() }
+        let voteKeyed = keys.contains {
+            $0.contains("vote") || $0.contains("poll")
+        }
+        let hasOptions = ["options", "items", "choices",
+                          "vote_options", "option_list",
+                          "answers", "vote_items",
+                          "vote_list"].contains {
+            (object[$0]?.array?.count ?? 0) >= 2
+        }
+        if voteKeyed || hasOptions { containers.append(json) }
+        for (key, value) in object {
+            // 转发原帖的投票不算本帖（retweeted 单独解析）。
+            if key == "retweeted_status" { continue }
+            collect(from: value, depth: depth + 1, into: &containers)
+        }
+    }
+
+    /// 疑似投票（正文/键名含投票字样）但未解析时，
+    /// 返回相关子树形状供诊断；已解析或不疑似返回 nil。
+    static func diagShape(_ map: JSON, pageInfo: JSON?) -> String? {
+        guard from(map, pageInfo: pageInfo) == nil else { return nil }
+        let text = (map["text_raw"]?.string ?? "")
+            + (map["text"]?.string ?? "")
+        var parts: [String] = []
+        if let pageInfo { parts.append("page_info=" + pageInfo.shape(maxDepth: 3)) }
+        if let urlStruct = map["url_struct"] {
+            parts.append("url_struct=" + urlStruct.shape(maxDepth: 3))
+        }
+        for key in map.object?.keys.sorted() ?? []
+        where key.lowercased().contains("vote")
+            || key.lowercased().contains("poll")
+            || key.lowercased().contains("card") {
+            if let value = map[key] {
+                parts.append("\(key)=" + value.shape(maxDepth: 3))
+            }
+        }
+        let voteKeyed = (map.object?.keys ?? [:].keys).contains {
+            $0.lowercased().contains("vote")
+                || $0.lowercased().contains("poll")
+        }
+        guard text.contains("投票") || voteKeyed else { return nil }
+        return parts.isEmpty ? "正文含投票但无投票字段" : parts.joined(separator: " ")
+    }
+
+    private static func parse(_ container: JSON) -> PollInfo? {
+        var rawOptions: [JSON] = []
+        // batch29（反馈2）：真机形状
+        // page_info.card_info.vote_object.vote_list，
+        // 此前选项键漏 vote_list 故整卡不显。
+        for key in ["options", "items", "choices", "vote_options",
+                    "option_list", "answers", "vote_items",
+                    "vote_list", "option"] {
+            let array = container[key]?.array ?? []
+            if array.count >= 2 { rawOptions = array; break }
+        }
+        // 容器本身即选项数组的父级嵌套（vote: {data: {...}}）。
+        if rawOptions.isEmpty {
+            for key in ["data", "info", "vote_info", "poll_info",
+                        "card_info", "vote_object"] {
+                if let nested = container[key], nested.isObject,
+                   let poll = parse(nested) { return poll }
+            }
+            return nil
+        }
+        let options: [Option] = rawOptions.compactMap { item in
+            // 选项可能是纯字符串数组。
+            if let text = item.rawString, !text.isEmpty {
+                return Option(text: plainTextOfHTML(text) ?? text)
+            }
+            guard let text = item["title"]?.string
+                ?? item["text"]?.string
+                ?? item["content"]?.string
+                ?? item["name"]?.string
+                ?? item["option"]?.string
+                ?? item["option_text"]?.string
+                ?? item["vote_content"]?.string
+                ?? item["desc"]?.string else { return nil }
+            // 拆链防编译器类型检查超时（batch29）。
+            let voteKeys = ["vote_count", "count", "votes", "num",
+                            "participant_count", "support_count",
+                            "part_num", "part_count", "vote_num",
+                            "selected_count", "total"]
+            var votes: Int64? = nil
+            for key in voteKeys where votes == nil {
+                votes = item[key]?.int
+            }
+            return Option(text: plainTextOfHTML(text) ?? text,
+                          votes: votes.map { Int(clamping: $0) })
+        }
+        guard options.count >= 2 else { return nil }
+        let total = container["total_count"]?.int
+            ?? container["participant_count"]?.int
+            ?? container["vote_count"]?.int
+            ?? container["total"]?.int
+            ?? container["participants"]?.int
+            ?? container["part_info"]?.int
+            ?? container["part_num"]?.int
+        return PollInfo(
+            title: container["title"]?.string
+                ?? container["page_title"]?.string
+                ?? container["question"]?.string
+                ?? container["vote_title"]?.string
+                ?? container["content"]?.string,
+            options: options,
+            totalVotes: total.map { Int(clamping: $0) })
     }
 }
 

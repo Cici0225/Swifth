@@ -121,7 +121,14 @@ struct ZhihuFeedTarget: Hashable, Identifiable, Sendable {
             ?? json["answer_count"].intValue
         followerCount = json["question"]["follower_count"].int
             ?? json["follower_count"].intValue
-        thumbnail = (json["thumbnail"].nonEmptyString ?? json["thumbnails"][0].nonEmptyString).flatMap(URL.init(string:))
+        // batch55（反馈1）：问题回答流 target 常无
+        // thumbnail，图只在 content HTML 里，首图
+        // 图标与卡片图都取不到。thumbnail 缺失时
+        // 从 content 首张 img 兜底（data-original 优先）。
+        thumbnail = (json["thumbnail"].nonEmptyString
+            ?? json["thumbnails"][0].nonEmptyString
+            ?? Self.firstImageURL(inHTML: json["content"].stringValue))
+            .flatMap(URL.init(string:))
         createdTime = json["created_time"].int ?? json["created"].intValue
         updatedTime = json["updated_time"].int ?? json["updated"].intValue
         url = json["url"].stringValue
@@ -160,6 +167,24 @@ struct ZhihuFeedTarget: Hashable, Identifiable, Sendable {
         isPaid = json["paid_info"].object != nil
             || json["answer_type"].string == "paid"
             || json["is_paid"].boolValue
+    }
+
+    /// content HTML 首图（batch55 反馈1）。
+    static func firstImageURL(inHTML html: String) -> String? {
+        guard html.contains("<img") else { return nil }
+        for attr in ["data-original", "data-actualsrc", "src"] {
+            let pattern = "<img[^>]+\\b" + attr + "=[\"']([^\"']+)[\"']"
+            guard let regex = try? NSRegularExpression(
+                pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(
+                    in: html,
+                    range: NSRange(html.startIndex..., in: html)),
+                  let range = Range(match.range(at: 1), in: html)
+            else { continue }
+            let value = String(html[range])
+            if value.hasPrefix("http") { return value }
+        }
+        return nil
     }
 
     init(kind: ZhihuContentKind, id: String, title: String) {

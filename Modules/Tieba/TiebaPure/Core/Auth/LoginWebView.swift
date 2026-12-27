@@ -65,6 +65,11 @@ struct LoginWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        // batch21 单实例守卫：同一 identity 重复 make 返回
+        // 已有实例，不叠加 WebView、不重复注册脚本/轮询。
+        if let existing = context.coordinator.existingWebView {
+            return existing
+        }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         context.coordinator.configureExternalNavigationGuard(in: configuration)
@@ -73,7 +78,9 @@ struct LoginWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
+        // batch21：按当前系统版本拼 Safari UA，不再硬编码
+        // iOS 16（部署目标 iOS 26，四平台统一口径）。
+        webView.customUserAgent = Self.safariUserAgent
         LoginDiagnostics.record("webViewCreated nonPersistent=true")
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_LOGIN_REDIRECT_FIXTURE") {
@@ -89,6 +96,19 @@ struct LoginWebView: UIViewRepresentable {
 #endif
         context.coordinator.startCookiePolling(webView)
         return webView
+    }
+
+    private static var safariUserAgent: String {
+        let version = UIDevice.current.systemVersion
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                + "Version/\(version) Safari/605.1.15"
+        }
+        let os = version.replacingOccurrences(of: ".", with: "_")
+        return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) "
+            + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            + "Version/\(version) Mobile/15E148 Safari/604.1"
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
@@ -122,6 +142,8 @@ struct LoginWebView: UIViewRepresentable {
         private var cookieValidationDeadline: Date?
         private var approvedCompletionURL: URL?
         private weak var observedWebView: WKWebView?
+        var existingWebView: WKWebView? { observedWebView }
+        private var didConfigureGuard = false
         // 仅在 MainActor 上赋值/失效；deinit 需失效它，Timer.invalidate
         // 线程安全，故 nonisolated(unsafe)。
         private nonisolated(unsafe) var cookiePollTimer: Timer?
@@ -208,6 +230,10 @@ struct LoginWebView: UIViewRepresentable {
         }
 
         func configureExternalNavigationGuard(in configuration: WKWebViewConfiguration) {
+            // batch21：脚本/message handler 只注册一次，
+            // 防重复注册导致页面事件多路处理。
+            guard !didConfigureGuard else { return }
+            didConfigureGuard = true
             let controller = configuration.userContentController
             controller.add(self, name: Self.externalNavigationMessageName)
             controller.addUserScript(WKUserScript(
@@ -247,6 +273,11 @@ struct LoginWebView: UIViewRepresentable {
             webView.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.externalNavigationMessageName
             )
+            webView.configuration.userContentController.removeAllUserScripts()
+            didConfigureGuard = false
+            // batch21：空白页终止页面脚本/输入会话。
+            webView.loadHTMLString("", baseURL: nil)
+            observedWebView = nil
         }
 
         func userContentController(

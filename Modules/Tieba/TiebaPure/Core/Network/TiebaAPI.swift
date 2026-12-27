@@ -399,6 +399,33 @@ extension TiebaAPI {
         return response.forums.map(ForumMapper.fromFollowedForum)
     }
 
+    /// batch31（阶段1）：一键签到。网页端点 /sign/add，
+    /// kw + tbs + BDUSS/STOKEN Cookie；no=0 成功，
+    /// 1101 已签到同算成功，其余如实抛服务端错误。
+    func signForum(account: Account, forumName: String) async throws -> String {
+        struct SignDTO: Decodable {
+            var no: Int?
+            var error: String?
+        }
+        let response = try await client.postForm(
+            .signAdd,
+            fields: ["ie": "utf-8", "kw": forumName, "tbs": account.tbs],
+            headers: [
+                "Cookie": "BDUSS=\(account.bduss); STOKEN=\(account.stoken)",
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15",
+            ],
+            as: SignDTO.self
+        )
+        switch response.no {
+        case 0: return "签到成功"
+        case 1101: return "今日已签到"
+        default:
+            throw TiebaAPIError.response(
+                code: response.no ?? -1,
+                message: response.error ?? "签到失败")
+        }
+    }
+
     func forumThreads(
         account: Account?,
         forumName: String,

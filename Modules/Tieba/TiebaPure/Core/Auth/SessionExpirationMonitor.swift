@@ -63,6 +63,12 @@ struct SessionMonitoringTiebaAPI: TiebaAPIService {
         }
     }
 
+    func signForum(account: Account, forumName: String) async throws -> String {
+        try await monitored(account: account) {
+            try await base.signForum(account: account, forumName: forumName)
+        }
+    }
+
     func forumThreads(
         account: Account?,
         forumName: String,
@@ -220,6 +226,20 @@ struct SessionMonitoringTiebaAPI: TiebaAPIService {
     ) async throws -> ForumMembership {
         try await monitored(account: account) {
             try await base.setForumFollowed(account: account, forum: forum, followed: followed)
+        }
+    }
+
+    func setUserBlocked(
+        account: Account,
+        portrait: String?,
+        userID: Int64,
+        name: String,
+        blocked: Bool
+    ) async throws {
+        try await monitored(account: account) {
+            try await base.setUserBlocked(
+                account: account, portrait: portrait,
+                userID: userID, name: name, blocked: blocked)
         }
     }
 

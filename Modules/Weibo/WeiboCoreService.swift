@@ -31,6 +31,10 @@ public protocol WeiboCoreService: Sendable {
                      cursor: String?) async throws -> WeiboPage<WeiboNoticeSummary>
     func authorProfile(uid: String?, screenName: String?) async throws -> WeiboAuthorSummary
     func authorPostsPage(uid: String, cursor: String?) async throws -> WeiboPage<WeiboPostSummary>
+    /// batch36（阶段2）：关注/粉丝联系人列表（内部
+    /// fetchRelationships 已有，此前未暴露服务层）。
+    func relationshipsPage(uid: String, fans: Bool, cursor: String?)
+        async throws -> WeiboPage<WeiboAuthorSummary>
 
     // 写操作仅用户点击触发；无发评论/发微博。
     func setLiked(id: String, liked: Bool) async throws
@@ -48,9 +52,44 @@ public protocol WeiboCoreService: Sendable {
     func setLiked(id: String, owner: String, liked: Bool) async throws
     func setCommentLiked(id: String, owner: String, liked: Bool) async throws
     func setFollowing(uid: String, owner: String, following: Bool) async throws -> Bool
+    /// batch37：发私信（m.weibo.cn 网页端点）。
+    func sendDirectMessage(uid: String, owner: String, text: String) async throws
+    /// batch59（反馈7）：账号收藏列表（m.weibo.cn 收藏
+    /// 容器防御式解析，cursor=页码）。失败抛错如实标注。
+    func favoritesPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<WeiboPostSummary>
+    /// batch59（反馈7）：收藏/取消收藏真接口
+    /// （weibo.com ajax statuses createFavorites/
+    /// destoryFavorites，m.weibo.cn 兜底）。
+    func setCollected(id: String, owner: String, collected: Bool) async throws
+    /// batch59（反馈8）：拉黑/取消拉黑（复用 Core 已有
+    /// changeUserRelationship blocking 通道并回读确认）。
+    func setBlocked(uid: String, owner: String, blocked: Bool) async throws
+    /// batch59（反馈8）：平台拉黑列表。无已确认端点时
+    /// 抛 unsupported，「我的屏蔽」如实标注拉不到。
+    func blockedUsersPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<WeiboAuthorSummary>
 }
 
 public extension WeiboCoreService {
+    func sendDirectMessage(uid: String, owner: String, text: String) async throws {
+        throw WeiboError.unsupported("微博私信接口未接入")
+    }
+    func favoritesPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<WeiboPostSummary>
+    { throw WeiboError.unsupported("微博收藏列表接口未接入") }
+    func setCollected(id: String, owner: String, collected: Bool) async throws {
+        throw WeiboError.unsupported("微博收藏接口未接入")
+    }
+    func setBlocked(uid: String, owner: String, blocked: Bool) async throws {
+        throw WeiboError.unsupported("微博拉黑接口未接入")
+    }
+    func blockedUsersPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<WeiboAuthorSummary>
+    { throw WeiboError.unsupported("微博拉黑列表接口未接入") }
+    func relationshipsPage(uid: String, fans: Bool, cursor: String?)
+        async throws -> WeiboPage<WeiboAuthorSummary>
+    { throw WeiboError.unsupported("微博联系人列表未接入") }
     func topicSummary(name: String) async throws -> WeiboTopicSummary? { nil }
     func commentsPage(statusID: String, authorID: String, owner: String,
                       cursor: String?, hot: Bool) async throws -> WeiboPage<WeiboCommentSummary> {
@@ -87,11 +126,30 @@ public protocol XCoreService: Sendable {
     func authorProfile(authorID: String, handle: String?, owner: String) async throws -> XAuthorSummary
     func authorPostsPage(authorID: String, owner: String,
                          cursor: String?) async throws -> WeiboPage<XPostSummary>
+    /// batch36（阶段2）：Following/Followers 联系人列表。
+    func relationshipsPage(authorID: String, followers: Bool,
+                           owner: String, cursor: String?)
+        async throws -> WeiboPage<XAuthorSummary>
 
     // 写操作仅用户点击触发；无 xPublish/回复/引用发布。
     func setLiked(id: String, owner: String, liked: Bool) async throws
     func setReposted(id: String, owner: String, reposted: Bool) async throws
     func setFollowing(authorID: String, owner: String, following: Bool) async throws
+    /// batch37：发私信（网页 dm/new2 端点）。
+    func sendDirectMessage(authorID: String, owner: String, text: String) async throws
+    /// batch42（反馈9）：Space 直播/录制回放流解析。
+    func spacePlaybackURL(spaceID: String, owner: String) async throws -> URL
+    /// batch59（反馈7）：Bookmarks GraphQL 收藏列表。
+    func bookmarksPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XPostSummary>
+    /// batch59（反馈7）：CreateBookmark/DeleteBookmark。
+    func setBookmarked(id: String, owner: String, bookmarked: Bool) async throws
+    /// batch59（反馈8）：Block（复用 Core 已有
+    /// changeRelationship .block 通道并回读确认）。
+    func setBlocked(authorID: String, owner: String, blocked: Bool) async throws
+    /// batch59（反馈8）：平台拉黑列表（blocks/list）。
+    func blockedUsersPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XAuthorSummary>
 }
 
 /// 微博账号宿主（账号区第一）：actor 只存快照，凭据由 Core 独立存储。
@@ -187,4 +245,29 @@ public struct UnavailableXCoreService: XCoreService {
     public func setLiked(id: String, owner: String, liked: Bool) async throws { throw error }
     public func setReposted(id: String, owner: String, reposted: Bool) async throws { throw error }
     public func setFollowing(authorID: String, owner: String, following: Bool) async throws { throw error }
+}
+
+public extension XCoreService {
+    func relationshipsPage(authorID: String, followers: Bool,
+                           owner: String, cursor: String?)
+        async throws -> WeiboPage<XAuthorSummary>
+    { throw WeiboError.unsupported("X 联系人列表未接入") }
+    func sendDirectMessage(authorID: String, owner: String, text: String) async throws {
+        throw WeiboError.unsupported("X 私信接口未接入")
+    }
+    func spacePlaybackURL(spaceID: String, owner: String)
+        async throws -> URL
+    { throw WeiboError.unsupported("X Space 回放未接入") }
+    func bookmarksPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XPostSummary>
+    { throw WeiboError.unsupported("X 收藏列表接口未接入") }
+    func setBookmarked(id: String, owner: String, bookmarked: Bool) async throws {
+        throw WeiboError.unsupported("X 收藏接口未接入")
+    }
+    func setBlocked(authorID: String, owner: String, blocked: Bool) async throws {
+        throw WeiboError.unsupported("X 拉黑接口未接入")
+    }
+    func blockedUsersPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XAuthorSummary>
+    { throw WeiboError.unsupported("X 拉黑列表接口未接入") }
 }

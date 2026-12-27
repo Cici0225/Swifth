@@ -73,6 +73,7 @@ enum TiebaLiveMapping {
             isLiked: thread.isLiked,
             isCollected: isCollected,
             imageURLs: imageURLs(from: thread.blocks),
+            images: images(from: thread.blocks),
             isPinned: thread.isTop,
             isFeatured: thread.isGood
         )
@@ -105,6 +106,7 @@ enum TiebaLiveMapping {
             isLiked: false,
             isCollected: false,
             imageURLs: imageURLs(from: result.blocks),
+            images: images(from: result.blocks),
             isPinned: false,
             isFeatured: false
         )
@@ -184,6 +186,22 @@ enum TiebaLiveMapping {
         blocks.compactMap { block in
             guard case .image(let image) = block else { return nil }
             return image.originalURL ?? image.thumbnailURL
+        }
+    }
+
+    /// batch35：图片真宽高+缩略图透传（此前只抽 URL，
+    /// 统一层无尺寸按 4:3 裁切，比例错乱根因）。
+    private static func images(
+        from blocks: [ContentBlock]) -> [TiebaThreadImage] {
+        blocks.compactMap { block in
+            guard case .image(let image) = block,
+                  let url = image.originalURL ?? image.thumbnailURL
+            else { return nil }
+            return TiebaThreadImage(
+                url: url,
+                thumbnailURL: image.thumbnailURL,
+                width: image.width > 0 ? image.width : nil,
+                height: image.height > 0 ? image.height : nil)
         }
     }
 

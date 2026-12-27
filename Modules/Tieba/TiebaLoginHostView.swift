@@ -61,7 +61,9 @@ public struct TiebaLoginHostView: View {
                     }
                 )
                 .id(attempt)
-                .ignoresSafeArea(edges: .bottom)
+                // batch21：不 ignoresSafeArea(.bottom)，键盘时
+                // 安全区收缩 WebView，四平台统一（X 重复输入
+                // 嫌疑之一是键盘下 viewport 反复变化）。
                 if validating {
                     HStack(spacing: 8) {
                         ProgressView()

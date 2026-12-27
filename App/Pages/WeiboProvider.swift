@@ -4,8 +4,9 @@ import WeiboModule
 // 微博统一层适配器（批次4）：实现 PlatformContentProvider。
 // 对照 App/WeiboUnifiedPages.swift + UnifiedAdapters WeiboUnifiedAdapter：
 // 推荐/关注双流、热搜+搜索、四类通知、详情转发链、评论楼中楼、
-// 点赞。微博无收藏真接口：收藏走本地（batch16-b 接入
-// UnifiedLocalFavorites 持久化，不编造接口）。无发微博/发评论。
+// 点赞。batch59（反馈7）：收藏接真接口（列表防御式
+// 解析、写走 weibo.com ajax），同步关时只存本地夹。
+// 无发微博/发评论。
 // 账号顺序微博第一。
 
 struct WeiboProvider: PlatformContentProvider {
@@ -86,7 +87,8 @@ struct WeiboProvider: PlatformContentProvider {
             nextCursor: page.hasMore ? page.nextCursor : nil)
     }
 
-    var collectRequiresLogin: Bool { false }
+    // batch59（反馈7）：收藏接真接口，需登录。
+    var collectRequiresLogin: Bool { true }
     var supportsCommentLike: Bool { true }
     var supportsChildComments: Bool { true }
     func childComments(post: UnifiedPost, comment: UnifiedComment,
@@ -119,6 +121,56 @@ struct WeiboProvider: PlatformContentProvider {
 
     func authorFeed(uid: String, cursor: String?) async throws -> FeedPage {
         Self.feedPage(try await service.authorPostsPage(uid: uid, cursor: cursor))
+    }
+
+    // batch36（阶段2）：作者主页资料/发布/联系人真接口。
+    func authorProfileInfo(author: UnifiedAuthor, routeOwner: String)
+        async -> UnifiedAuthorProfile
+    {
+        guard let p = try? await service.authorProfile(
+            uid: author.id.isEmpty ? nil : author.id,
+            screenName: author.id.isEmpty ? author.name : nil)
+        else {
+            return UnifiedAuthorProfile(
+                author: author, note: "微博作者资料加载失败")
+        }
+        return UnifiedAuthorProfile(
+            author: UnifiedAuthor(
+                id: p.id, name: p.name, avatarURL: p.avatarURL,
+                isVerified: p.verified),
+            bio: p.description,
+            followingCount: p.followingCount,
+            followersCount: p.followersCount,
+            postsCount: p.postsCount,
+            isFollowing: p.following)
+    }
+
+    func authorFeedPage(author: UnifiedAuthor, routeOwner: String,
+                        cursor: String?) async throws -> FeedPage {
+        try await authorFeed(uid: author.id, cursor: cursor)
+    }
+
+    func contacts(author: UnifiedAuthor, routeOwner: String,
+                  kind: UnifiedContactKind, cursor: String?)
+        async throws -> (authors: [UnifiedAuthor], nextCursor: String?)
+    {
+        let page = try await service.relationshipsPage(
+            uid: author.id, fans: kind == .followers, cursor: cursor)
+        return (page.items.map {
+            UnifiedAuthor(id: $0.id, name: $0.name,
+                          avatarURL: $0.avatarURL,
+                          isVerified: $0.verified,
+                          badgeText: $0.description)
+        }, page.nextCursor)
+    }
+
+    func sendDirectMessage(author: UnifiedAuthor, routeOwner: String,
+                           text: String) async throws {
+        guard !author.id.isEmpty else {
+            throw UnifiedError.unsupported("缺少微博作者标识，无法发私信")
+        }
+        try await service.sendDirectMessage(
+            uid: author.id, owner: routeOwner, text: text)
     }
 
     func commentReplies(commentID: String, authorID: String, routeOwner: String = "",
@@ -159,9 +211,25 @@ struct WeiboProvider: PlatformContentProvider {
         return result
     }
 
+    /// batch59（反馈6）：本地关注话题最新帖——同话题页
+    /// 口径搜 #话题#。
+    func topicFeedPage(name: String) async throws -> FeedPage {
+        try await search(query: "#\(name)#")
+    }
+
     func account() async -> UnifiedAccount {
-        let s = await service.accountSummary()
+        var s = await service.accountSummary()
         guard s.isLoggedIn else { return UnifiedAccount(platform: .weibo) }
+        // batch31（补充2）：微博头像不显示根因——头像只在
+        // validate 时记进程缓存且从未写入，accountSummary
+        // 恒无头像。缺头像时拉一次公开资料补齐（同 X 口径），
+        // 失败保留昵称不误报未登录。
+        if s.avatarURL == nil, let uid = s.id, !uid.isEmpty,
+           let profile = try? await service.authorProfile(
+               uid: uid, screenName: nil) {
+            s.avatarURL = profile.avatarURL
+            if (s.name ?? "").isEmpty { s.name = profile.name }
+        }
         return UnifiedAccount(platform: .weibo, author: UnifiedAuthor(
             id: s.id ?? "", name: s.name ?? "", avatarURL: s.avatarURL))
     }
@@ -175,9 +243,37 @@ struct WeiboProvider: PlatformContentProvider {
     }
 
     func setCollected(postID: UnifiedPostID, collected: Bool) async throws {
-        // batch16-b（反馈5）：微博无收藏真接口，走本地收藏
-        // 持久化（旧仓同口径），不再抛占位错让按钮必失败。
-        UnifiedLocalFavorites.setCollected(postID, collected: collected)
+        try await setCollected(
+            postID: postID, routeOwner: "", collected: collected)
+    }
+
+    /// batch59（反馈7）：收藏真接口（同步开时走这里；
+    /// 同步关时 UnifiedActionModel 只存本地不调本方法）。
+    func setCollected(postID: UnifiedPostID, routeOwner: String,
+                      collected: Bool) async throws {
+        try await service.setCollected(
+            id: postID.rawID, owner: routeOwner,
+            collected: collected)
+    }
+
+    /// batch59（反馈7）：账号收藏列表，条目回显已收藏。
+    func platformFavoritesPage(cursor: String?) async throws -> FeedPage {
+        var page = Self.feedPage(
+            try await service.favoritesPage(cursor: cursor, owner: ""))
+        for index in page.posts.indices {
+            page.posts[index].viewerState.isCollected = true
+        }
+        return page
+    }
+
+    /// batch59（反馈8）：拉黑/取消拉黑真接口。
+    func setAuthorBlocked(_ author: UnifiedAuthor, routeOwner: String,
+                          blocked: Bool) async throws {
+        guard !author.id.isEmpty else {
+            throw UnifiedError.unsupported("微博拉黑需要 uid")
+        }
+        try await service.setBlocked(
+            uid: author.id, owner: routeOwner, blocked: blocked)
     }
 
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
@@ -225,17 +321,28 @@ struct WeiboProvider: PlatformContentProvider {
             actionText: item.cacheNote ?? item.region ?? item.sourceText)
         // batch16-c：顶栏杂项=地区+来源（设备/IP 微博只给
         // region/sourceText，无独立 IP 字段）；话题取正文
-        // 首个 #话题#，阅读/讨论详情页异步后补（topicStats）。
+        // 全部 #话题#（batch35：此前只取首个，多话题卡
+        // 只显第一个），阅读/讨论详情页异步后补。
         post.metaText = [item.region, item.sourceText]
             .compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " · ")
         if post.metaText?.isEmpty == true { post.metaText = nil }
-        if let topic = post.body.segments.compactMap({ segment -> String? in
-            if case .topic(let text) = segment { return text }
-            return nil
-        }).first {
-            post.topics = [UnifiedTopicRef(
-                name: topic.trimmingCharacters(in: CharacterSet(charactersIn: "#")))]
+        if let shape = item.pollDiagShape {
+            UnifiedDiagLog.log("poll",
+                "疑似投票未解析 id=\(item.id) shape=\(shape)")
+        }
+        if let poll = item.poll {
+            post.poll = UnifiedPoll(
+                title: poll.title,
+                options: poll.options.map {
+                    UnifiedPoll.Option(text: $0.text, votes: $0.votes)
+                },
+                totalVotes: poll.totalVotes)
+        }
+        post.topics = post.body.topicTexts.map {
+            UnifiedTopicRef(
+                name: $0.trimmingCharacters(
+                    in: CharacterSet(charactersIn: "#")))
         }
         return post
     }

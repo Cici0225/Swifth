@@ -106,18 +106,37 @@ final class WeiboAPI: Sendable {
     /// 与传入相同即无更多；登录态游标变化时正常续拉。个性化
     /// 程度真机未验（与官方 App 推荐对比为准）。
     func fetchHotTimeline(maxId: String? = nil) async throws -> Paged<Status> {
+        // batch29（反馈3 微博触底不刷新）：hottimeline
+        // 回假游标 "1"，此前截断为无更多，微博页触底
+        // 永不续拉（其余平台正常）。改合成游标
+        // hot:<页次>:<末帖id>：续拉以末帖 id 作 max_id，
+        // 服务端若仍重掷新批，统一层去重后照常 append；
+        // 页次递增保游标前进，触底哨兵不卡死。
+        var attempt = 0
+        var requestMaxId = maxId
+        if let maxId, maxId.hasPrefix("hot:") {
+            let parts = maxId.split(separator: ":", maxSplits: 2)
+            attempt = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+            requestMaxId = parts.count > 2 ? String(parts[2]) : "1"
+        }
         let json = try await getJSON(
             "\(Self.web)/ajax/feed/hottimeline",
             [
                 ("since_id", 0), ("refresh", maxId == nil ? 1 : 0),
                 ("group_id", 102803), ("containerid", 102803),
                 ("extparam", "discover|new_feed"),
-                ("max_id", maxId ?? "0"), ("count", 20),
+                ("max_id", requestMaxId ?? "0"), ("count", 20),
             ])
         var page = Paged<Status>.feed(json)
-        if let next = page.nextCursor,
-            next.isEmpty || next == "0" || next == "1" || next == maxId
-        {
+        if page.items.isEmpty {
+            page.nextCursor = nil
+        } else if let next = page.nextCursor,
+                  !next.isEmpty, next != "0", next != "1",
+                  next != requestMaxId {
+            // 服务端给真游标时原样用。
+        } else if attempt < 50, let last = page.items.last {
+            page.nextCursor = "hot:\(attempt + 1):\(last.id)"
+        } else {
             page.nextCursor = nil
         }
         devLog("hot timeline: \(page.items.count) statuses, more=\(page.nextCursor != nil)")
@@ -384,12 +403,293 @@ final class WeiboAPI: Sendable {
             items: items, nextCursor: more ? next : nil, total: data?["total_number"]?.int.map { Int($0) })
     }
 
+    /// batch37：发私信（m.weibo.cn 网页端点，表单
+    /// uid+content+st；st 先从 /api/config 取，缺 st
+    /// 服务端回 errno 100006。ok!=1 如实抛错）。
+    func sendDirectMessage(uid: String, text: String) async throws {
+        var st: String?
+        if let config = try? await getJSON(
+            "https://m.weibo.cn/api/config") {
+            st = config["data"]?["st"]?.string
+                ?? config["st"]?.string
+        }
+        var fields: [(String, Any?)] = [("uid", uid), ("content", text)]
+        if let st, !st.isEmpty { fields.append(("st", st)) }
+        let json = try await postForm(
+            "https://m.weibo.cn/api/chat/send", fields)
+        if let ok = json["ok"]?.int, ok != 1 {
+            let message = json["msg"]?.rawString
+                ?? json["message"]?.rawString
+                ?? "私信发送失败"
+            throw WeiboCoreError.api(message)
+        }
+    }
+
+    /// batch59（反馈7）：账号收藏列表。m.weibo.cn 收藏
+    /// 容器 id 无公开文档、形状多变，防御式多候选：
+    /// 230283<uid>_-_FAVORITE / 100505<uid>_FAVORITE
+    /// 容器与 weibo.com ajax favorites 依次尝试，响应
+    /// 递归收集 mblog/status 对象（跳过转发源嵌套），
+    /// 按 id 去重。候选回 ok 但为空时继续试下一个；
+    /// 全部为空且至少一个 ok 才回空页（真无收藏），
+    /// 全部失败抛最后一个错误如实标注，不编造。
+    func fetchFavorites(uid: String, page: Int = 1)
+        async throws -> Paged<Status>
+    {
+        let requestedPage = max(1, page)
+        let candidates: [(String, [(String, Any?)])] = [
+            ("https://m.weibo.cn/api/container/getIndex", [
+                ("containerid", "230283\(uid)_-_FAVORITE"),
+                ("page", requestedPage),
+            ]),
+            ("https://m.weibo.cn/api/container/getIndex", [
+                ("type", "uid"), ("value", uid),
+                ("containerid", "100505\(uid)_FAVORITE"),
+                ("page", requestedPage),
+            ]),
+            ("\(Self.web)/ajax/favorites/all_fav", [
+                ("uid", uid), ("page", requestedPage),
+            ]),
+        ]
+        var lastError: Error?
+        var sawOKEmpty = false
+        for (url, query) in candidates {
+            do {
+                let json = try await getJSON(url, query)
+                let statuses = Self.collectFavoriteStatuses(json)
+                if statuses.isEmpty {
+                    sawOKEmpty = true
+                    continue
+                }
+                // 分页：有 total 按 total 判，缺失时本页
+                // 条数达到常见页大小才给下一页游标；
+                // 壳层另做去重/无新增即停，防重复页死循环。
+                let total = Self.favoriteTotal(json)
+                let hasMore = total.map {
+                    requestedPage * statuses.count < $0
+                } ?? (statuses.count >= 10)
+                devLog("favorites p\(requestedPage): \(statuses.count), more=\(hasMore)")
+                return Paged(
+                    items: statuses,
+                    nextCursor: hasMore ? "\(requestedPage + 1)" : nil,
+                    total: total)
+            } catch {
+                if error is CancellationError { throw error }
+                lastError = error
+            }
+        }
+        if sawOKEmpty {
+            return Paged(items: [], nextCursor: nil, total: 0)
+        }
+        throw lastError ?? WeiboCoreError.api("微博收藏列表加载失败")
+    }
+
+    /// 递归收集收藏响应里的微博对象：cards[].mblog、
+    /// card_group[].mblog、statuses[]、favorites[].status、
+    /// data.list[] 等形状统一处理。只认带 user 且有
+    /// 正文/媒体字段的对象，转发源（retweeted_status）
+    /// 不单独收，避免同一帖重复与串帖。
+    private static func collectFavoriteStatuses(_ json: JSON) -> [Status] {
+        var seen = Set<String>()
+        var result: [Status] = []
+        func walk(_ value: JSON?, depth: Int) {
+            guard let value, depth < 8 else { return }
+            switch value {
+            case .array(let items):
+                for item in items { walk(item, depth: depth + 1) }
+            case .object(let object):
+                if object["user"]?.isObject == true,
+                   object["text"] != nil || object["text_raw"] != nil
+                    || object["pics"] != nil
+                    || object["page_info"] != nil,
+                   let status = Status.from(value),
+                   seen.insert(status.id).inserted {
+                    result.append(status)
+                    return
+                }
+                for (key, child) in object
+                where key != "retweeted_status" && key != "user" {
+                    walk(child, depth: depth + 1)
+                }
+            default:
+                break
+            }
+        }
+        walk(json, depth: 0)
+        return result
+    }
+
+    private static func favoriteTotal(_ json: JSON) -> Int? {
+        let candidates: [JSON?] = [
+            json["data"]?["cardlistInfo"]?["total"],
+            json["data"]?["total"],
+            json["total_number"],
+            json["data"]?["total_number"],
+        ]
+        for candidate in candidates {
+            if let value = candidate?.int, value > 0 {
+                return Int(clamping: value)
+            }
+        }
+        return nil
+    }
+
+    /// batch60（反馈2）：收藏/取消收藏。真机报错
+    /// favorites/create invalid——主通道此前误写
+    /// addFavorites，公开实测（Hobo 1.12.0 更新日志
+    /// 2026-11-27）正确端点为 weibo.com ajax
+    /// statuses/createFavorites|destoryFavorites
+    /// （destory 为上游拼写），X-XSRF-TOKEN 由
+    /// WeiboHTTP 从 cookie jar 自动带。失败再试
+    /// m.weibo.cn api/favorites/create|destroy
+    /// （带 st）；两路都失败只抛人话提示，不把原始
+    /// 链接/端点弹给用户（诊断日志保留形状）。
+    func setCollected(id: String, collected: Bool) async throws {
+        // batch61（反馈2）：取消收藏一直失败——主通道
+        // 失败不再直接抛：先核验真状态（可能已取消
+        // 成功只是响应 result 异常）、补 XSRF 令牌
+        // 重试主通道（Hobo 公开实测：缺令牌先补再
+        // 重试）、再走 m.weibo.cn 回退、最后核验。
+        func primary() async throws {
+            let json = try await postForm(
+                "\(Self.web)/ajax/statuses/\(collected ? "createFavorites" : "destoryFavorites")",
+                [("id", id)])
+            if let ok = json["ok"]?.int, ok != 1 {
+                throw WeiboCoreError.api(
+                    Self.favoriteMessage(
+                        json["message"]?.rawString
+                            ?? json["msg"]?.rawString,
+                        collected: collected))
+            }
+        }
+        do { try await primary(); return }
+        catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.favorited == collected { return }
+        await refreshXSRFToken()
+        do { try await primary(); return }
+        catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.favorited == collected { return }
+        do {
+            var fields: [(String, Any?)] = [("id", id)]
+            if let st = await mobileST() {
+                fields.append(("st", st))
+            }
+            let json = try await postForm(
+                "https://m.weibo.cn/api/favorites/\(collected ? "create" : "destroy")",
+                fields)
+            if let ok = json["ok"]?.int, ok != 1 {
+                throw WeiboCoreError.api(
+                    Self.favoriteMessage(
+                        json["msg"]?.rawString
+                            ?? json["message"]?.rawString,
+                        collected: collected))
+            }
+            return
+        } catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.favorited == collected { return }
+        throw WeiboCoreError.api(collected
+            ? "收藏没有成功，请稍后再试"
+            : "取消收藏没有成功，请稍后再试")
+    }
+
+    /// batch61：帖真状态核验（attitudes_status /
+    /// favorited），写操作响应异常时以真状态为准，
+    /// 已达目标态即成功不回滚误报。
+    private func statusState(_ id: String)
+        async -> (liked: Bool, favorited: Bool)?
+    {
+        guard let json = try? await getJSON(
+            "\(Self.web)/ajax/statuses/show",
+            [("id", id)])
+        else { return nil }
+        return (
+            liked: json["attitudes_status"]?.int == 1,
+            favorited: json["favorited"]?.bool == true)
+    }
+
+    /// batch61：访问首页轮换 XSRF-TOKEN cookie，
+    /// 写操作令牌失效时补令牌再重试。
+    private func refreshXSRFToken() async {
+        _ = try? await getPage("\(Self.web)/")
+    }
+
+    private func mobileST() async -> String? {
+        guard let config = try? await getJSON(
+            "https://m.weibo.cn/api/config")
+        else { return nil }
+        let st = config["data"]?["st"]?.string
+            ?? config["st"]?.string
+        return (st?.isEmpty == false) ? st : nil
+    }
+
+    /// 收藏失败人话化：含链接/端点/invalid 等原始
+    /// 报错不直出，换可理解提示。
+    private static func favoriteMessage(
+        _ raw: String?, collected: Bool) -> String {
+        let text = (raw ?? "").trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if text.isEmpty || text.contains("http")
+            || text.contains("/") || text.count > 40 {
+            return collected
+                ? "收藏没有成功，请稍后再试"
+                : "取消收藏没有成功，请稍后再试"
+        }
+        return text
+    }
+
     /// Likes status [id], or takes the like back when [liked] is false.
+    /// batch61（反馈2）：取消点赞一直失败——cancelLike
+    /// 响应 result:false 此前直接当失败回滚。改：
+    /// 主通道失败先核验 attitudes_status 真状态，
+    /// 已达目标即成功；补 XSRF 令牌重试；再走
+    /// m.weibo.cn api/attitudes/create|destroy（带
+    /// st）回退；最后核验，仍未达才抛人话提示。
     func likeStatus(_ id: String, liked: Bool = true) async throws {
-        try checkLike(
-            try await postForm(
-                "\(Self.web)/ajax/statuses/\(liked ? "setLike" : "cancelLike")", [("id", id)]),
-            liked: liked)
+        func primary() async throws {
+            try checkLike(
+                try await postForm(
+                    "\(Self.web)/ajax/statuses/\(liked ? "setLike" : "cancelLike")",
+                    [("id", id)]),
+                liked: liked)
+        }
+        do { try await primary(); return }
+        catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.liked == liked { return }
+        await refreshXSRFToken()
+        do { try await primary(); return }
+        catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.liked == liked { return }
+        do {
+            var fields: [(String, Any?)] = [("id", id)]
+            if let st = await mobileST() {
+                fields.append(("st", st))
+            }
+            let json = try await postForm(
+                "https://m.weibo.cn/api/attitudes/\(liked ? "create" : "destroy")",
+                fields)
+            if let ok = json["ok"]?.int, ok != 1 {
+                throw WeiboCoreError.api(
+                    liked ? "点赞没有成功，请稍后再试"
+                        : "取消赞没有成功，请稍后再试")
+            }
+            return
+        } catch {
+            if error is CancellationError { throw error }
+        }
+        if await statusState(id)?.liked == liked { return }
+        throw WeiboCoreError.api(
+            liked ? "点赞没有成功，请稍后再试"
+                : "取消赞没有成功，请稍后再试")
     }
 
     /// Likes comment [id], or takes the like back when [liked] is false.

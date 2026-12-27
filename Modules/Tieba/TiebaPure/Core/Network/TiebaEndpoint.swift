@@ -37,6 +37,10 @@ enum TiebaEndpoint {
     case addThreadStore
     case removeThreadStore
     case agreePost
+    case signAdd
+    /// batch59（反馈8）：拉黑/取消拉黑用户。个人黑名单
+    /// 端点无公开文档，路径由调用方防御式多候选传入。
+    case userBlock(path: String)
 
     var url: URL {
         switch self {
@@ -121,6 +125,11 @@ enum TiebaEndpoint {
             return Self.appBase.appending(path: "/c/c/post/rmstore")
         case .agreePost:
             return Self.socialBase.appending(path: "/c/c/agree/opAgree")
+        case .signAdd:
+            // batch31（阶段1）：一键签到网页端点。
+            return Self.base.appending(path: "/sign/add")
+        case .userBlock(let path):
+            return Self.socialBase.appending(path: path)
         }
     }
 }

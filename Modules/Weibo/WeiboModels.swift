@@ -27,6 +27,19 @@ public final class WeiboPostBox: @unchecked Sendable, Hashable {
     public func hash(into h: inout Hasher) { h.combine(post.id) }
 }
 
+/// batch27：微博投票边界模型（选项+票数，缺失 nil）。
+public struct WeiboPollSummary: Hashable, Sendable {
+    public struct Option: Hashable, Sendable {
+        public var text: String = ""
+        public var votes: Int? = nil
+        public init() {}
+    }
+    public var title: String? = nil
+    public var options: [Option] = []
+    public var totalVotes: Int? = nil
+    public init() {}
+}
+
 public struct WeiboPostSummary: Hashable, Sendable, Identifiable {
     public var id: String = ""
     public var owner: String = ""          // 账号宿主标识，写操作路由
@@ -50,6 +63,9 @@ public struct WeiboPostSummary: Hashable, Sendable, Identifiable {
     public var cacheNote: String? = nil
     public var isAd: Bool = false
     public var isPinned: Bool = false
+    public var poll: WeiboPollSummary? = nil
+    /// batch28：疑似投票未解析形状（诊断用）。
+    public var pollDiagShape: String? = nil
     public init() {}
 }
 
@@ -122,6 +138,7 @@ public struct WeiboHotItem: Hashable, Sendable, Identifiable {
     public var heat: Int64? = nil
     public var badge: String? = nil
     public var isPinned: Bool = false
+    public var poll: WeiboPollSummary? = nil
     public var id: String { "\(isPinned ? "pin" : "\(rank ?? 0)"):\(query)" }
     public init() {}
 }
@@ -164,6 +181,32 @@ public final class XPostBox: @unchecked Sendable, Hashable {
     public func hash(into h: inout Hasher) { h.combine(post.id) }
 }
 
+/// batch47（反馈2）：X 长文 Article 边界模型。
+/// blocks 为全文正文块（文字/图片），拿不到全文
+/// 时为空，只带标题摘要封面与原文链接。
+public struct XArticleBlockSummary: Hashable, Sendable {
+    public var text: String? = nil
+    public var imageURL: URL? = nil
+    public var imageWidth: Int? = nil
+    public var imageHeight: Int? = nil
+    public init() {}
+}
+
+public struct XArticleSummary: Hashable, Sendable {
+    public var articleID: String? = nil
+    public var title: String? = nil
+    public var summary: String? = nil
+    public var coverURL: URL? = nil
+    public var coverWidth: Int? = nil
+    public var coverHeight: Int? = nil
+    public var url: URL? = nil
+    public var blocks: [XArticleBlockSummary] = []
+    /// batch49（反馈1）：全文是否完整（plain_text
+    /// 到达才完整，截断预览为 false）。
+    public var fullTextComplete = false
+    public init() {}
+}
+
 public struct XPostSummary: Hashable, Sendable, Identifiable {
     /// batch12 H14：id 为条目 id（转发外层 id，列表身份），
     /// originalID 为原帖 id（详情/点赞/转发打原帖）。
@@ -192,6 +235,15 @@ public struct XPostSummary: Hashable, Sendable, Identifiable {
     public var replyToHandles: [String] = []
     public var isSensitive: Bool = false
     public var isPinned: Bool = false
+    /// batch33：entities 权威标签（含 #）。
+    public var hashtags: [String] = []
+    public var poll: WeiboPollSummary? = nil
+    /// batch42（反馈9）：Space 卡 id/标题/状态。
+    public var spaceID: String? = nil
+    public var spaceTitle: String? = nil
+    public var spaceState: String? = nil
+    /// batch47（反馈2）：X 文章卡。
+    public var article: XArticleSummary? = nil
     public init() {}
 }
 

@@ -401,8 +401,11 @@ struct KeychainAccountStoreService: AccountStoreService {
     private let securityOperations: any KeychainSecurityOperating
 
     init(
-        service: String = "dev.infinityf4p.tiebapure.account",
-        account: String = "single",
+        // batch52（反馈1）：service/account 换正式包名口径，
+        // 旧 dev.infinityf4p.tiebapure.account 残留凭据不再读
+        // （新 bundle 刚装贴吧已登录即旧钥匙串残留）。
+        service: String = "come.swifth.com.tieba",
+        account: String = "account",
         securityOperations: any KeychainSecurityOperating = SystemKeychainSecurityOperations()
     ) {
         self.service = service
@@ -513,7 +516,7 @@ enum FreshInstallCredentialCleanupResult: Equatable {
 /// logged-in user (default appearance, cleared histories), which would log
 /// out upgrading users.
 struct FreshInstallCredentialCleanup {
-    static let sentinelKey = "dev.infinityf4p.tiebapure.firstLaunchCompleted"
+    static let sentinelKey = "come.swifth.com.tieba.firstLaunchCompleted"
 
     var defaults: UserDefaults
     var storedCredentialCreationState: () throws -> StoredCredentialCreationState

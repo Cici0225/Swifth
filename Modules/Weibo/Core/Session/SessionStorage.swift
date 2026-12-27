@@ -23,7 +23,9 @@ final class KeychainSessionStorage: SessionStorage {
     private let service: String
     private let account = "session"
 
-    init(service: String = (Bundle.main.bundleIdentifier ?? "maxbo") + ".session") {
+    // batch52：service 随 bundle（come.swifth.com.session）；
+    // 兜底名同正式包名口径。
+    init(service: String = (Bundle.main.bundleIdentifier ?? "come.swifth.com") + ".session") {
         self.service = service
     }
 

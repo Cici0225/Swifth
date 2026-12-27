@@ -6,7 +6,7 @@ import OSLog
 /// 真机一次定性「服务端未下发」还是「下发了但被丢」。
 /// Console.app 按 subsystem/category 过滤；只记公开吧信息。
 private let tiebaForumCardLogger = Logger(
-    subsystem: "com.cici0225.swifth", category: "TiebaForumCard")
+    subsystem: "come.swifth.com", category: "TiebaForumCard")
 
 // 贴吧 Core 真实现（batch14 路A）：实现 TiebaCoreService 协议，
 // 替代 UnavailableTiebaCoreService 占位（Provider 改构造注入本实现，
@@ -77,6 +77,12 @@ public struct TiebaLiveCoreService: TiebaCoreService {
         try await TiebaLiveEngine.shared.searchThreads(keyword: keyword, cursor: cursor)
     }
 
+    /// batch59 补充14：吧内限定搜索（fname 真限定）。
+    public func searchThreads(keyword: String, forumName: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary> {
+        try await TiebaLiveEngine.shared.searchThreads(
+            keyword: keyword, forumName: forumName, cursor: cursor)
+    }
+
     public func setThreadLiked(threadID: Int64, firstPostID: Int64, liked: Bool) async throws {
         try await TiebaLiveEngine.shared.setThreadLiked(
             threadID: threadID, firstPostID: firstPostID, liked: liked)
@@ -89,6 +95,87 @@ public struct TiebaLiveCoreService: TiebaCoreService {
 
     public func setFollowingAuthor(portrait: String, following: Bool) async throws {
         try await TiebaLiveEngine.shared.setFollowingAuthor(portrait: portrait, following: following)
+    }
+
+    public func signForum(name: String) async throws -> String {
+        try await TiebaLiveEngine.shared.signForum(name: name)
+    }
+
+    public func forumFollowed(forumID: Int64,
+                              forumName: String) async throws -> Bool {
+        try await TiebaLiveEngine.shared.forumFollowed(
+            forumID: forumID, forumName: forumName)
+    }
+
+    public func setForumFollowed(forumID: Int64, forumName: String,
+                                 followed: Bool) async throws -> Bool {
+        try await TiebaLiveEngine.shared.setForumFollowed(
+            forumID: forumID, forumName: forumName, followed: followed)
+    }
+
+    public func authorProfile(userID: Int64, name: String,
+                              portrait: String?)
+        async throws -> TiebaAuthorProfile {
+        try await TiebaLiveEngine.shared.authorProfile(
+            userID: userID, name: name, portrait: portrait)
+    }
+
+    public func authorThreads(userID: Int64, cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        try await TiebaLiveEngine.shared.authorThreads(
+            userID: userID, cursor: cursor)
+    }
+
+    public func contacts(userID: Int64, followers: Bool,
+                         cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary> {
+        try await TiebaLiveEngine.shared.contacts(
+            userID: userID, followers: followers, cursor: cursor)
+    }
+
+    /// batch59（反馈7）：账号收藏列表。
+    public func accountFavorites(cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        try await TiebaLiveEngine.shared.accountFavorites(
+            cursor: cursor)
+    }
+
+    /// batch59（反馈8）：拉黑/取消拉黑用户。
+    public func setAuthorBlocked(portrait: String?, userID: Int64,
+                                 name: String, blocked: Bool) async throws {
+        try await TiebaLiveEngine.shared.setAuthorBlocked(
+            portrait: portrait, userID: userID,
+            name: name, blocked: blocked)
+    }
+
+    /// batch32：贴吧官方热议话题榜（旧 Swift
+    /// TiebaEntry.hotTopics 原样端点，匿名可达、2026-12-23
+    /// 实测）；失败抛错，壳层如实显失败不冒充。
+    public func hotTopics() async throws -> [TiebaHotTopic] {
+        var request = URLRequest(
+            url: URL(string: "https://tieba.baidu.com/hottopic/browse/topicList")!)
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        struct Response: Decodable {
+            struct Payload: Decodable {
+                struct Bang: Decodable {
+                    struct Item: Decodable {
+                        let topic_id: Int64
+                        let topic_name: String
+                        let discuss_num: Int?
+                    }
+                    let topic_list: [Item]
+                }
+                let bang_topic: Bang
+            }
+            let data: Payload
+        }
+        return try JSONDecoder().decode(Response.self, from: data)
+            .data.bang_topic.topic_list
+            .map { TiebaHotTopic(id: $0.topic_id, name: $0.topic_name,
+                                 discussNum: $0.discuss_num ?? 0) }
     }
 }
 
@@ -116,7 +203,42 @@ final class TiebaLiveEngine {
     private var expiringSession: AccountSessionIdentity?
 
     private init() {
-        accountStore = AccountStore(service: KeychainAccountStoreService())
+        // batch52（反馈1）：首次安装清理接线。此前
+        // FreshInstallCredentialCleanup 从未调用，钥匙串
+        // 残留凭据卸载重装/换 bundle 后仍被读出已登录。
+        // 新容器首启：凭据创建早于容器创建即上次安装
+        // 残留，清除；同 bundle 升级哨兵已在直接跳过，
+        // 不误清已登录。判定失败（deferred）时凭据本
+        // 进程不可读，新登录替换后才解锁并写哨兵。
+        let keychain = KeychainAccountStoreService()
+        let cleanup = FreshInstallCredentialCleanup(
+            defaults: .standard,
+            storedCredentialCreationState: {
+                try keychain.storedItemCreationState()
+            },
+            sandboxCreationDate: {
+                let documents = FileManager.default.urls(
+                    for: .documentDirectory, in: .userDomainMask)[0]
+                let attributes = try FileManager.default
+                    .attributesOfItem(atPath: documents.path)
+                guard let date = attributes[.creationDate] as? Date
+                else { throw KeychainError.invalidItemAttributes }
+                return date
+            },
+            clearStoredCredentials: {
+                try keychain.deleteStoredItem()
+            })
+        if cleanup.runIfNeeded() == .deferred {
+            accountStore = AccountStore(
+                service: DeferredFreshInstallAccountStoreService(
+                    keychain: keychain,
+                    markCleanupCompleted: {
+                        FreshInstallCredentialCleanup.markCompleted(
+                            in: .standard)
+                    }))
+        } else {
+            accountStore = AccountStore(service: keychain)
+        }
         monitor = SessionExpirationMonitor()
         api = SessionMonitoringTiebaAPI(
             base: TiebaAPI(client: .live(), requestBuilder: .live()),
@@ -317,6 +439,46 @@ final class TiebaLiveEngine {
         }
     }
 
+    func signForum(name: String) async throws -> String {
+        let account = try await requireAccount()
+        do {
+            return try await api.signForum(account: account, forumName: name)
+        } catch {
+            throw mapped(error)
+        }
+    }
+
+    // batch33：吧关注态/关注/取关。Forum 只需 id+name
+    // （id 缺失时 Core 按吧名解析 fid），其余字段不编造。
+    func forumFollowed(forumID: Int64,
+                       forumName: String) async throws -> Bool {
+        let account = try await requireAccount()
+        do {
+            return try await api.forumMembership(
+                account: account,
+                forum: Forum(id: forumID, name: forumName,
+                             displayName: forumName, avatarURL: nil,
+                             memberCount: 0, threadCount: 0)).isFollowed
+        } catch {
+            throw mapped(error)
+        }
+    }
+
+    func setForumFollowed(forumID: Int64, forumName: String,
+                          followed: Bool) async throws -> Bool {
+        let account = try await requireAccount()
+        do {
+            return try await api.setForumFollowed(
+                account: account,
+                forum: Forum(id: forumID, name: forumName,
+                             displayName: forumName, avatarURL: nil,
+                             memberCount: 0, threadCount: 0),
+                followed: followed).isFollowed
+        } catch {
+            throw mapped(error)
+        }
+    }
+
     func forumThreads(forumID: Int64, forumName: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary> {
         let name = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.isEmpty == false else {
@@ -459,12 +621,18 @@ final class TiebaLiveEngine {
     }
 
     func searchThreads(keyword: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary> {
+        try await searchThreads(keyword: keyword, forumName: nil, cursor: cursor)
+    }
+
+    /// batch59 补充14：forumName 非空走吧内限定搜索
+    /// （Core fname 参数），nil 为全站搜索原口径。
+    func searchThreads(keyword: String, forumName: String?, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary> {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty == false else { return TiebaPage() }
         let page = try Self.page(from: cursor)
         let result: SearchResultsPage
         do {
-            result = try await api.searchThreads(keyword: trimmed, page: page, sortType: 5, filterType: 2, forumName: nil, pageSize: 30)
+            result = try await api.searchThreads(keyword: trimmed, page: page, sortType: 5, filterType: 2, forumName: forumName, pageSize: 30)
         } catch {
             throw mapped(error)
         }
@@ -473,6 +641,68 @@ final class TiebaLiveEngine {
             items: result.results.map(TiebaLiveMapping.threadSummary),
             nextCursor: TiebaCursor.nextPageCursor(current: page, hasMore: result.hasMore),
             hasMore: result.hasMore)
+    }
+
+    // batch37：作者主页三件套直达 Core 既有接口。
+    func authorProfile(userID: Int64, name: String,
+                       portrait: String?) async throws -> TiebaAuthorProfile {
+        guard userID > 0 || !(portrait ?? "").isEmpty else {
+            throw TiebaError.unsupported("缺少贴吧作者标识")
+        }
+        let account = try await loadAccount()
+        do {
+            let profile = try await api.userProfile(
+                account: account,
+                user: UserSummary(id: userID, name: name,
+                                  displayName: name,
+                                  portrait: portrait ?? ""))
+            return TiebaAuthorProfile(
+                author: TiebaLiveMapping.author(profile.user),
+                intro: profile.intro,
+                followingCount: profile.followingCount,
+                followerCount: profile.followerCount,
+                threadCount: profile.threadCount,
+                isFollowed: profile.isFollowed)
+        } catch { throw mapped(error) }
+    }
+
+    func authorThreads(userID: Int64, cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        guard userID > 0 else {
+            throw TiebaError.unsupported("缺少贴吧作者标识")
+        }
+        let page = try Self.page(from: cursor)
+        let account = try await loadAccount()
+        do {
+            let result = try await api.userThreads(
+                account: account, userID: userID, page: page)
+            return TiebaPage(
+                items: result.threads.map {
+                    TiebaLiveMapping.threadSummary($0)
+                },
+                nextCursor: TiebaCursor.nextPageCursor(
+                    current: page, hasMore: result.hasMore),
+                hasMore: result.hasMore)
+        } catch { throw mapped(error) }
+    }
+
+    func contacts(userID: Int64, followers: Bool, cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary> {
+        guard userID > 0 else {
+            throw TiebaError.unsupported("缺少贴吧作者标识")
+        }
+        let page = try Self.page(from: cursor)
+        let account = try await loadAccount()
+        do {
+            let result = try await api.userRelationships(
+                account: account, userID: userID,
+                kind: followers ? .followers : .following, page: page)
+            return TiebaPage(
+                items: result.users.map(TiebaLiveMapping.author),
+                nextCursor: TiebaCursor.nextPageCursor(
+                    current: page, hasMore: result.hasMore),
+                hasMore: result.hasMore)
+        } catch { throw mapped(error) }
     }
 
     // MARK: - 写（仅用户点击触发；屏障+账号+参数三重守卫）
@@ -513,6 +743,61 @@ final class TiebaLiveEngine {
                 threadID: threadID,
                 postID: UInt64(firstPostID),
                 favorited: collected)
+        } catch {
+            throw mapped(error)
+        }
+    }
+
+    /// batch59（反馈7）：账号收藏列表（Core
+    /// accountThreadFavorites 已有）。收藏条目只有
+    /// 标题/吧/作者名/回复数/最后回复时间，映射为
+    /// 摘要帖（正文空、点开详情拉全文）；createdAt
+    /// 用最后回复时间仅作列表排序参考，标注在
+    /// Provider 层由收藏页说明。markedPostID 作
+    /// firstPostID，取消收藏可直接走收藏写接口。
+    func accountFavorites(cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        let page = try Self.page(from: cursor)
+        let account = try await requireAccount()
+        do {
+            let result = try await api.accountThreadFavorites(
+                account: account, page: page)
+            let items = result.favorites.map { favorite in
+                TiebaThreadSummary(
+                    id: favorite.threadID,
+                    firstPostID: favorite.markedPostID
+                        .flatMap { Int64(exactly: $0) },
+                    forumID: favorite.forumID > 0
+                        ? favorite.forumID : nil,
+                    forumName: favorite.forumName.isEmpty
+                        ? nil : favorite.forumName,
+                    title: favorite.title,
+                    author: TiebaAuthorSummary(
+                        id: 0, name: favorite.authorDisplayName),
+                    createdAt: favorite.lastReplyAt,
+                    replyCount: favorite.replyCount,
+                    isCollected: true,
+                    imageURLs: [])
+            }
+            return TiebaPage(
+                items: items,
+                nextCursor: TiebaCursor.nextPageCursor(
+                    current: page, hasMore: result.hasMore),
+                hasMore: result.hasMore)
+        } catch { throw mapped(error) }
+    }
+
+    /// batch59（反馈8）：拉黑/取消拉黑（防御式多候选
+    /// 端点在 TiebaSocialAPI，全部失败如实抛错）。
+    func setAuthorBlocked(portrait: String?, userID: Int64,
+                          name: String, blocked: Bool) async throws {
+        let account = try await requireWritableAccount()
+        inFlightWrites += 1
+        defer { inFlightWrites -= 1 }
+        do {
+            try await api.setUserBlocked(
+                account: account, portrait: portrait,
+                userID: userID, name: name, blocked: blocked)
         } catch {
             throw mapped(error)
         }

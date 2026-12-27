@@ -439,6 +439,19 @@ enum WeiboProjection {
         summary.quoted = status.retweeted.map { WeiboPostBox(post($0, owner: owner)) }
         summary.isAd = status.isAd
         summary.isPinned = status.pinned
+        if let poll = status.poll {
+            var summaryPoll = WeiboPollSummary()
+            summaryPoll.title = poll.title
+            summaryPoll.totalVotes = poll.totalVotes
+            summaryPoll.options = poll.options.map { option in
+                var o = WeiboPollSummary.Option()
+                o.text = option.text
+                o.votes = option.votes
+                return o
+            }
+            summary.poll = summaryPoll
+        }
+        summary.pollDiagShape = status.pollDiagShape
         return summary
     }
 
@@ -516,6 +529,35 @@ enum WeiboProjection {
         summary.replyToHandles = post.replyToHandles
         summary.isSensitive = post.sensitive
         summary.isPinned = post.pinned
+        summary.hashtags = post.hashtags
+        summary.spaceID = post.spaceID
+        summary.spaceTitle = post.spaceTitle
+        summary.spaceState = post.spaceState
+        // batch47（反馈2）：X 文章透传边界模型。
+        if let article = post.article {
+            var summaryArticle = XArticleSummary()
+            summaryArticle.articleID = article.articleID
+            summaryArticle.title = article.title
+            summaryArticle.summary = article.summary
+            summaryArticle.coverURL =
+                article.coverURL.flatMap(URL.init(string:))
+            summaryArticle.coverWidth = article.coverWidth
+            summaryArticle.coverHeight = article.coverHeight
+            summaryArticle.url =
+                article.url.flatMap(URL.init(string:))
+            summaryArticle.fullTextComplete =
+                article.fullTextComplete
+            summaryArticle.blocks = article.blocks.map { block in
+                var b = XArticleBlockSummary()
+                b.text = block.text
+                b.imageURL =
+                    block.imageURL.flatMap(URL.init(string:))
+                b.imageWidth = block.imageWidth
+                b.imageHeight = block.imageHeight
+                return b
+            }
+            summary.article = summaryArticle
+        }
         return summary
     }
 
@@ -575,6 +617,17 @@ public struct LiveWeiboCoreService: WeiboCoreService {
             var summary = WeiboAccountSummary()
             summary.id = account.uid
             summary.name = account.screenName ?? account.uid
+            // batch31（补充2）：头像不在 $CONFIG，校验时
+            // 顺带拉公开资料头像记入 Graph 缓存，accountSummary
+            // 此后带头像（此前 rememberValidatedWeibo 无调用方）。
+            if let profile = try? await api.fetchProfile(uid: account.uid),
+               let avatar = profile.user.avatarURL.flatMap(URL.init(string:)) {
+                summary.avatarURL = avatar
+                await MainActor.run {
+                    WeiboCoreGraph.shared.rememberValidatedWeibo(
+                        uid: account.uid, avatarURL: avatar)
+                }
+            }
             await WeiboAccountHost.shared.update(summary)
             return summary
         } catch {
@@ -1003,6 +1056,28 @@ public struct LiveWeiboCoreService: WeiboCoreService {
         }
     }
 
+    public func relationshipsPage(uid: String, fans: Bool,
+                                  cursor: String?)
+        async throws -> WeiboPage<WeiboAuthorSummary>
+    {
+        do {
+            let (api, ownUID) = await MainActor.run {
+                (WeiboCoreGraph.shared.api, WeiboCoreGraph.shared.session.state.uid)
+            }
+            let pageNumber = max(1, Int(cursor ?? "1") ?? 1)
+            let page = try await api.fetchRelationships(
+                uid: uid, fans: fans, page: pageNumber)
+            return WeiboPage(
+                items: page.items.map {
+                    WeiboProjection.author($0, ownUID: ownUID)
+                },
+                nextCursor: page.nextCursor,
+                hasMore: page.nextCursor != nil)
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
     // 写操作仅用户点击触发；无发评论/发微博/微博转发。
     // batch12 H8：owner 版按来源账号隔离会话路由，
     // 无 owner 版转发当前账号（主会话语义明确）。
@@ -1076,6 +1151,127 @@ public struct LiveWeiboCoreService: WeiboCoreService {
                     }
                 })
             return result.following
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈7）：账号收藏列表。owner 指定账号
+    /// 时用该账号会话与 uid，空用当前账号。
+    public func favoritesPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<WeiboPostSummary>
+    {
+        do {
+            let (api, uid) = try await MainActor.run {
+                () throws -> (WeiboAPI, String) in
+                let graph = WeiboCoreGraph.shared
+                let uid: String
+                if owner.hasPrefix("weibo:") {
+                    uid = String(owner.dropFirst("weibo:".count))
+                } else if let current = graph.session.state.uid {
+                    uid = current
+                } else {
+                    throw WeiboCoreError.sessionExpired
+                }
+                return (try graph.api(forOwner: owner), uid)
+            }
+            let pageNumber = max(1, Int(cursor ?? "1") ?? 1)
+            let page = try await api.fetchFavorites(
+                uid: uid, page: pageNumber)
+            await MainActor.run {
+                WeiboCoreGraph.shared.cache(
+                    page.items, owner: "weibo:\(uid)")
+            }
+            return WeiboPage(
+                items: page.items.map {
+                    WeiboProjection.post($0, owner: "weibo:\(uid)")
+                },
+                nextCursor: page.nextCursor,
+                hasMore: page.nextCursor != nil)
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈7）：收藏/取消收藏真接口。
+    public func setCollected(id: String, owner: String,
+                             collected: Bool) async throws {
+        do {
+            let api = try await MainActor.run {
+                try WeiboCoreGraph.shared.api(forOwner: owner)
+            }
+            let target = id.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty else {
+                throw WeiboCoreError.api("缺少微博标识，无法收藏")
+            }
+            try await api.setCollected(
+                id: target, collected: collected)
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈8）：拉黑/取消拉黑。复用 Core 已有
+    /// changeUserRelationship blocking 通道（filterUser/
+    /// deleteFilters + 回读 profile 确认 blocking 态），
+    /// 与关注同一账号守卫口径。
+    public func setBlocked(uid: String, owner: String,
+                           blocked: Bool) async throws {
+        do {
+            let (api, ownUID) = try await MainActor.run {
+                () throws -> (WeiboAPI, String) in
+                let graph = WeiboCoreGraph.shared
+                let ownUID: String
+                if owner.hasPrefix("weibo:") {
+                    ownUID = String(owner.dropFirst("weibo:".count))
+                } else if let current = graph.session.state.uid {
+                    ownUID = current
+                } else {
+                    throw WeiboCoreError.api("登录微博后可拉黑")
+                }
+                return (try graph.api(forOwner: owner), ownUID)
+            }
+            let target = uid.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty else {
+                throw WeiboCoreError.api("缺少作者标识")
+            }
+            guard target != ownUID else {
+                throw WeiboCoreError.api("不能拉黑自己")
+            }
+            _ = try await api.changeUserRelationship(
+                uid: target, blocking: blocked,
+                isCurrent: {
+                    await MainActor.run {
+                        let graph = WeiboCoreGraph.shared
+                        if owner.isEmpty {
+                            return graph.session.state.uid == ownUID
+                        }
+                        if let account = graph.accounts.find(owner) {
+                            return !account.expired
+                        }
+                        return graph.session.state.uid == ownUID
+                    }
+                })
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    public func sendDirectMessage(uid: String, owner: String,
+                                  text: String) async throws {
+        do {
+            let api = try await MainActor.run {
+                try WeiboCoreGraph.shared.api(forOwner: owner)
+            }
+            let target = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = text.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty, !content.isEmpty else {
+                throw WeiboCoreError.api("私信接收者或内容为空")
+            }
+            try await api.sendDirectMessage(uid: target, text: content)
         } catch {
             throw mapWeiboError(error)
         }
@@ -1255,6 +1451,20 @@ public struct LiveXCoreService: XCoreService {
         }
     }
 
+    public func spacePlaybackURL(spaceID: String, owner: String)
+        async throws -> URL
+    {
+        do {
+            return try await runX(owner: owner) { account, api, onCookies in
+                try await api.audioSpacePlaybackURL(
+                    account.session, spaceID: spaceID,
+                    onCookies: onCookies)
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
     public func detail(id: String, owner: String) async throws -> XConversationSummary {
         do {
             return try await runX(owner: owner) { account, api, onCookies in
@@ -1285,7 +1495,9 @@ public struct LiveXCoreService: XCoreService {
         do {
             return try await runX(owner: owner) { account, api, onCookies in
                 let page = try await api.conversation(
-                    account.session, id: id, cursor: cursor, onCookies: onCookies)
+                    account.session, id: id, cursor: cursor,
+                    fetchArticleFullText: false,
+                    onCookies: onCookies)
                 return WeiboPage(
                     items: page.replies.items.map {
                         WeiboProjection.xPost($0, owner: account.id)
@@ -1338,6 +1550,29 @@ public struct LiveXCoreService: XCoreService {
         }
     }
 
+    public func relationshipsPage(authorID: String, followers: Bool,
+                                  owner: String, cursor: String?)
+        async throws -> WeiboPage<XAuthorSummary>
+    {
+        do {
+            return try await runX(owner: owner) { account, api, onCookies in
+                let page = try await api.relationships(
+                    account.session, userID: authorID,
+                    followers: followers, cursor: cursor,
+                    onCookies: onCookies)
+                return WeiboPage(
+                    items: page.items.map {
+                        WeiboProjection.xAuthor(
+                            $0, ownUID: account.session.account.uid)
+                    },
+                    nextCursor: page.nextCursor,
+                    hasMore: page.nextCursor != nil)
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
     // 写操作仅用户点击触发；无 xPublish/回复/引用发布。
     public func setLiked(id: String, owner: String, liked: Bool) async throws {
         do {
@@ -1383,6 +1618,132 @@ public struct LiveXCoreService: XCoreService {
                                 .find(accountID)?.revision == revision
                         }
                     })
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈7）：Bookmarks 收藏列表。
+    public func bookmarksPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XPostSummary>
+    {
+        do {
+            return try await runX(owner: owner) {
+                account, api, onCookies in
+                let page = try await api.bookmarks(
+                    account.session, cursor: cursor,
+                    onCookies: onCookies)
+                return WeiboPage(
+                    items: page.items.map {
+                        WeiboProjection.xPost($0, owner: account.id)
+                    },
+                    nextCursor: page.nextCursor,
+                    hasMore: page.nextCursor != nil)
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈7）：CreateBookmark/DeleteBookmark。
+    public func setBookmarked(id: String, owner: String,
+                              bookmarked: Bool) async throws {
+        do {
+            let target = id.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty else {
+                throw WeiboCoreError.api("缺少帖子标识，无法收藏")
+            }
+            try await runX(owner: owner) { account, api, onCookies in
+                let revision = account.revision
+                let accountID = account.id
+                try await api.setBookmarked(
+                    account.session, id: target,
+                    bookmarked: bookmarked, onCookies: onCookies,
+                    isCurrent: {
+                        await MainActor.run {
+                            WeiboCoreGraph.shared.accounts
+                                .find(accountID)?.revision == revision
+                        }
+                    })
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈8）：Block/取消 Block。复用 Core
+    /// 已有 changeRelationship .block 通道（blocks/
+    /// create|destroy + friendships/show 回读确认）。
+    public func setBlocked(authorID: String, owner: String,
+                           blocked: Bool) async throws {
+        do {
+            let target = authorID.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty else {
+                throw WeiboCoreError.api("缺少作者标识")
+            }
+            _ = try await runX(owner: owner) {
+                account, api, onCookies in
+                guard target != account.session.account.uid else {
+                    throw WeiboCoreError.api("不能拉黑自己")
+                }
+                let revision = account.revision
+                let accountID = account.id
+                return try await api.changeRelationship(
+                    account.session, uid: target,
+                    action: .block(blocked),
+                    onCookies: onCookies,
+                    isCurrent: {
+                        await MainActor.run {
+                            WeiboCoreGraph.shared.accounts
+                                .find(accountID)?.revision == revision
+                        }
+                    })
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    /// batch59（反馈8）：平台拉黑列表（blocks/list）。
+    public func blockedUsersPage(cursor: String?, owner: String)
+        async throws -> WeiboPage<XAuthorSummary>
+    {
+        do {
+            return try await runX(owner: owner) {
+                account, api, onCookies in
+                let page = try await api.blockedUsers(
+                    account.session, cursor: cursor,
+                    onCookies: onCookies)
+                return WeiboPage(
+                    items: page.items.map {
+                        WeiboProjection.xAuthor(
+                            $0, ownUID: account.session.account.uid)
+                    },
+                    nextCursor: page.nextCursor,
+                    hasMore: page.nextCursor != nil)
+            }
+        } catch {
+            throw mapWeiboError(error)
+        }
+    }
+
+    public func sendDirectMessage(authorID: String, owner: String,
+                                  text: String) async throws {
+        do {
+            let target = authorID.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let content = text.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard !target.isEmpty, !content.isEmpty else {
+                throw WeiboCoreError.api("私信接收者或内容为空")
+            }
+            try await runX(owner: owner) { account, api, onCookies in
+                try await api.sendDirectMessage(
+                    account.session, recipientID: target,
+                    text: content, onCookies: onCookies)
             }
         } catch {
             throw mapWeiboError(error)

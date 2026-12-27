@@ -7,6 +7,17 @@ import Foundation
 // 收敛为模块边界类型：App 统一层只经 TiebaProvider 映射，不直认
 // TiebaPure 内部类型。发布相关字段（草稿/投稿）全部砍掉。
 
+/// batch32：贴吧官方热议话题（/hottopic/browse/topicList，
+/// 旧 Swift TiebaEntry.hotTopics 同端点，匿名可达）。
+public struct TiebaHotTopic: Identifiable, Hashable, Sendable {
+    public var id: Int64
+    public var name: String
+    public var discussNum: Int
+    public init(id: Int64, name: String, discussNum: Int = 0) {
+        self.id = id; self.name = name; self.discussNum = discussNum
+    }
+}
+
 public struct TiebaForumSummary: Identifiable, Hashable, Sendable, Codable {
     public var id: Int64
     public var name: String
@@ -39,12 +50,47 @@ public struct TiebaAuthorSummary: Hashable, Sendable, Codable {
     }
 }
 
+/// batch37：作者主页资料（Core userProfile 此前未暴露）。
+public struct TiebaAuthorProfile: Hashable, Sendable {
+    public var author: TiebaAuthorSummary
+    public var intro: String
+    public var followingCount: Int
+    public var followerCount: Int
+    public var threadCount: Int
+    public var isFollowed: Bool
+    public init(author: TiebaAuthorSummary, intro: String = "",
+                followingCount: Int = 0, followerCount: Int = 0,
+                threadCount: Int = 0, isFollowed: Bool = false) {
+        self.author = author; self.intro = intro
+        self.followingCount = followingCount
+        self.followerCount = followerCount
+        self.threadCount = threadCount; self.isFollowed = isFollowed
+    }
+}
+
 public enum TiebaContentBlock: Hashable, Sendable, Codable {
     case text(String)
     case image(url: URL, thumbnailURL: URL?, width: Int?, height: Int?)
     case video(url: URL, coverURL: URL?, durationSeconds: Int?)
     case emoticon(String)
     case link(text: String, url: URL?)
+}
+
+/// batch35（反馈3 比例错乱）：帖内图片带真宽高+缩略图。
+/// 此前摘要只有 imageURLs，统一层媒体无尺寸，单图网格
+/// 与详情顶部图一律按 4:3 锁框 fill 裁切，宽图/竖图
+/// 进吧/进帖都被放大裁边。内部 ContentBlock 本有宽高，
+/// 映射层此前丢弃。
+public struct TiebaThreadImage: Hashable, Sendable, Codable {
+    public var url: URL
+    public var thumbnailURL: URL?
+    public var width: Int?
+    public var height: Int?
+    public init(url: URL, thumbnailURL: URL? = nil,
+                width: Int? = nil, height: Int? = nil) {
+        self.url = url; self.thumbnailURL = thumbnailURL
+        self.width = width; self.height = height
+    }
 }
 
 public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
@@ -67,6 +113,8 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
     public var isLiked: Bool
     public var isCollected: Bool
     public var imageURLs: [URL]
+    /// batch35：带尺寸图片（与 imageURLs 同序同源）。
+    public var images: [TiebaThreadImage] = []
     public var isPinned: Bool
     public var isFeatured: Bool
 
@@ -80,6 +128,7 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
                 replyCount: Int? = nil, viewCount: Int? = nil,
                 likeCount: Int? = nil, isLiked: Bool = false,
                 isCollected: Bool = false, imageURLs: [URL] = [],
+                images: [TiebaThreadImage] = [],
                 isPinned: Bool = false, isFeatured: Bool = false) {
         self.id = id; self.firstPostID = firstPostID
         self.forumID = forumID; self.forumName = forumName
@@ -90,7 +139,8 @@ public struct TiebaThreadSummary: Identifiable, Hashable, Sendable, Codable {
         self.createdAt = createdAt; self.replyCount = replyCount
         self.viewCount = viewCount; self.likeCount = likeCount
         self.isLiked = isLiked; self.isCollected = isCollected
-        self.imageURLs = imageURLs; self.isPinned = isPinned
+        self.imageURLs = imageURLs; self.images = images
+        self.isPinned = isPinned
         self.isFeatured = isFeatured
     }
 }

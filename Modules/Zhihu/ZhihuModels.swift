@@ -18,6 +18,15 @@ public struct ZhihuPage<Item: Sendable>: Sendable {
     }
 }
 
+/// batch32：我关注的问题（members/{token}/following-questions）。
+public struct ZhihuFollowedQuestion: Identifiable, Hashable, Sendable {
+    public var id: String = ""
+    public var title: String = ""
+    public var answerCount: Int = 0
+    public var followerCount: Int = 0
+    public init() {}
+}
+
 public struct ZhihuAuthorSummary: Hashable, Sendable, Identifiable {
     public var id: String = ""
     public var name: String = ""
@@ -25,6 +34,17 @@ public struct ZhihuAuthorSummary: Hashable, Sendable, Identifiable {
     public var avatarURL: URL? = nil
     public var profileKey: String? = nil  // url_token，匿名 nil
     public var badgeText: String? = nil
+    public init() {}
+}
+
+/// batch37：作者主页资料（Core people 此前未暴露）。
+public struct ZhihuAuthorProfile: Hashable, Sendable {
+    public var author = ZhihuAuthorSummary()
+    public var bio: String = ""
+    public var followingCount: Int = 0
+    public var followerCount: Int = 0
+    public var postsCount: Int = 0
+    public var isFollowing: Bool = false
     public init() {}
 }
 

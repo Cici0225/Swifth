@@ -20,10 +20,16 @@ struct AboutPage: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    Image(systemName: "swift")
-                        .font(.system(size: 44))
+                    // batch53（反馈5）：关于页用改过的
+                    // SVG 雨燕图（SplashIcon 同源，白底
+                    // 黑鸟原样），不用 SF Symbol swift，
+                    // 也不用 icon-1024 光泽图。
+                    Image("SplashIcon")
+                        .resizable()
+                        .scaledToFit()
                         .frame(width: 84, height: 84)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
                         .accessibilityLabel("Swifth")
                     Text("Swifth")
                         .font(.title2.bold())
@@ -95,7 +101,14 @@ struct AboutPage: View {
             }
 
             Section("说明") {
-                LabeledContent("Bundle ID", value: "com.cici0225.swifth")
+                // batch39（补充）：诊断日志从设置通用区
+                // 挪到关于/说明页（开关/复制/分享不变）。
+                NavigationLink {
+                    UnifiedDiagLogPage()
+                } label: {
+                    Label("诊断日志", systemImage: "stethoscope")
+                }
+                LabeledContent("Bundle ID", value: "come.swifth.com")
                 Text("新 Bundle ID，四平台需重新登录，旧 Swift 数据不迁移。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -179,28 +192,17 @@ private enum UpstreamCatalog {
             licenseName: "GPL-3.0",
             licenseURL: URL(string: "https://github.com/infinityf4p/TiebaPure-iOS/blob/main/LICENSE")!,
             licenseText: {
-                bundledText(bundleIdentifier: "com.cici0225.swifth.tieba",
+                bundledText(bundleIdentifier: "come.swifth.com.tieba",
                             resource: "LICENSE", ext: nil)
             }),
         .init(
-            id: "zhihu-plus-plus-ios", name: "知乎++ zhihu-plus-plus-IOS（知乎）",
+            id: "zhihu-plus-plus-ios", name: "知乎++ zhihu-plus-plus-IOS（知乎 iOS 版）",
             repoLabel: "LumosBW/zhihu-plus-plus-IOS",
             repoURL: URL(string: "https://github.com/LumosBW/zhihu-plus-plus-IOS")!,
             licenseName: "AGPL-3.0",
             licenseURL: URL(string: "https://github.com/LumosBW/zhihu-plus-plus-IOS/blob/main/LICENSE")!,
             licenseText: {
-                bundledText(bundleIdentifier: "com.cici0225.swifth.zhihu",
-                            resource: "LICENSE", ext: nil)
-            }),
-        .init(
-            id: "zhihu-plus-plus-android", name: "Zhihu++（Android 原项目）",
-            repoLabel: "zly2006/zhihu-plus-plus",
-            repoURL: URL(string: "https://github.com/zly2006/zhihu-plus-plus")!,
-            licenseName: "AGPL-3.0",
-            licenseURL: URL(string: "https://github.com/zly2006/zhihu-plus-plus/blob/master/LICENSE")!,
-            licenseText: {
-                // 与 iOS 版同为 AGPL-3.0 全文，随知乎模块分发。
-                bundledText(bundleIdentifier: "com.cici0225.swifth.zhihu",
+                bundledText(bundleIdentifier: "come.swifth.com.zhihu",
                             resource: "LICENSE", ext: nil)
             }),
         .init(
@@ -221,7 +223,7 @@ private enum UpstreamCatalog {
             licenseName: "Apache-2.0",
             licenseURL: URL(string: "https://github.com/apple/swift-protobuf/blob/main/LICENSE.txt")!,
             licenseText: {
-                bundledText(bundleIdentifier: "com.cici0225.swifth.tieba",
+                bundledText(bundleIdentifier: "come.swifth.com.tieba",
                             resource: "SwiftProtobuf-Apache-2.0", ext: "txt",
                             subdirectory: "LICENSES")
             }),
@@ -230,7 +232,7 @@ private enum UpstreamCatalog {
     /// 整体许可证 AGPL-3.0 全文（与知乎模块随包文本同一份，
     /// 与仓根 LICENSE 逐字节相同）。
     static var overallLicenseText: String? {
-        bundledText(bundleIdentifier: "com.cici0225.swifth.zhihu",
+        bundledText(bundleIdentifier: "come.swifth.com.zhihu",
                     resource: "LICENSE", ext: nil)
     }
 

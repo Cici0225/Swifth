@@ -14,7 +14,9 @@ enum ZhihuAPI {
 
     // run47 第12项：补 target.question 两计数，话题卡
     // 回答数/关注数 feed 阶段即有值（解析见 ZhihuFeedTarget）。
-    static let feedInclude = "data[*].content,excerpt,headline,target.author.badge_v2,target.question.answer_count,target.question.follower_count"
+    // batch55（反馈1）：补 thumbnail/thumbnails，
+    // 问题页首图图标此前请求不到图字段。
+    static let feedInclude = "data[*].content,excerpt,headline,thumbnail,thumbnails,target.author.badge_v2,target.question.answer_count,target.question.follower_count"
     static let answerInclude = "content,paid_info,can_comment,excerpt,thanks_count,voteup_count,comment_count,visited_count,reaction,ip_info,relationship.voting,relationship.is_favorited,question.author,question.answer_count,question.follower_count,favlists_count,created_time,updated_time"
     static let articleInclude = "content,paid_info,can_comment,excerpt,thanks_count,voteup_count,comment_count,visited_count,relationship,ip_info,relationship.vote,relationship.is_favorited,favlists_count,created,updated"
     static let questionInclude = "read_count,visit_count,answer_count,voteup_count,comment_count,follower_count,detail,excerpt,author,relationship.is_following,topics"
@@ -86,6 +88,39 @@ enum ZhihuAPI {
     static func hotSearch() async throws -> [String] {
         let json = try await client.json(.get, "https://www.zhihu.com/api/v4/search/hot_search")
         return json["hot_search_queries"].array.compactMap { $0["query"].nonEmptyString }
+    }
+
+    /// batch32：指定用户关注的问题（公开 API 文档端点
+    /// members/{token}/following-questions，include 同文档）。
+    static func followedQuestions(token: String) async throws -> [ZhihuFollowedQuestion] {
+        let json = try await client.json(
+            .get,
+            "https://www.zhihu.com/api/v4/members/\(seg(token))/following-questions?offset=0&limit=20",
+            include: "data[*].created,answer_count,follower_count,author")
+        return json["data"].array.compactMap { item in
+            guard let title = item["title"].nonEmptyString else { return nil }
+            var q = ZhihuFollowedQuestion()
+            q.id = item["id"].string ?? item["id"].int64.map(String.init) ?? ""
+            q.title = title
+            q.answerCount = item["answer_count"].intValue
+            q.followerCount = item["follower_count"].intValue
+            return q
+        }
+    }
+
+    /// batch37：关注/粉丝列表（members/{token}/followees|followers
+    /// 网页端点，data[] 为 people 对象）。
+    static func contactsURL(_ token: String, followers: Bool) -> String {
+        "https://www.zhihu.com/api/v4/members/\(seg(token))/\(followers ? "followers" : "followees")?offset=0&limit=20"
+    }
+
+    /// batch37：发私信（POST /api/v4/messages，receiver_hash
+    /// 为对方用户 id，网页端同形；失败由 client 抛错透传）。
+    static func sendDirectMessage(receiverID: String, text: String) async throws {
+        _ = try await client.json(
+            .post, "https://www.zhihu.com/api/v4/messages",
+            json: ["type": "text", "content": text,
+                   "receiver_hash": receiverID])
     }
 
     // MARK: 互动

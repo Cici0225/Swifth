@@ -49,6 +49,41 @@ public protocol ZhihuCoreService: Sendable {
     func removeBlockedKeyword(_ keyword: String) async
     func blockAuthor(id: String, name: String) async throws
     func unblockAuthor(id: String) async
+    /// batch32：热搜词（搜索热榜知乎段，旧 hotSearchWords）。
+    func hotSearchWords() async throws -> [String]
+    /// batch32：我关注的问题（关注页知乎段，须登录）。
+    func followedQuestions() async throws -> [ZhihuFollowedQuestion]
+    /// batch37：作者资料/发布/联系人/私信（Core people/
+    /// memberContent 已有，联系人/私信走网页端点）。
+    func authorProfile(profileKey: String) async throws -> ZhihuAuthorProfile
+    func authorPosts(profileKey: String, cursor: String?)
+        async throws -> ZhihuPage<ZhihuItemSummary>
+    func contacts(profileKey: String, followers: Bool, cursor: String?)
+        async throws -> ZhihuPage<ZhihuAuthorSummary>
+    func sendDirectMessage(receiverID: String, text: String) async throws
+}
+
+public extension ZhihuCoreService {
+    func hotSearchWords() async throws -> [String] {
+        throw ZhihuError.unsupported("知乎热搜接口未接入")
+    }
+    func followedQuestions() async throws -> [ZhihuFollowedQuestion] {
+        throw ZhihuError.unsupported("知乎关注问题接口未接入")
+    }
+    func authorProfile(profileKey: String) async throws -> ZhihuAuthorProfile {
+        throw ZhihuError.unsupported("知乎作者资料接口未接入")
+    }
+    func authorPosts(profileKey: String, cursor: String?)
+        async throws -> ZhihuPage<ZhihuItemSummary> {
+        throw ZhihuError.unsupported("知乎作者发布接口未接入")
+    }
+    func contacts(profileKey: String, followers: Bool, cursor: String?)
+        async throws -> ZhihuPage<ZhihuAuthorSummary> {
+        throw ZhihuError.unsupported("知乎联系人列表接口未接入")
+    }
+    func sendDirectMessage(receiverID: String, text: String) async throws {
+        throw ZhihuError.unsupported("知乎私信接口未接入")
+    }
 }
 
 /// 账号宿主：对照 AccountStore（@MainActor @Observable 单例 +

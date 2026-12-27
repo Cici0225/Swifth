@@ -21,6 +21,14 @@ struct ZhihuProvider: PlatformContentProvider {
         Self.feedPage(try await service.feed(surface: surface, cursor: cursor))
     }
 
+    func hotSearchWords() async throws -> [String] {
+        try await service.hotSearchWords()
+    }
+
+    func followedQuestions() async throws -> [ZhihuFollowedQuestion] {
+        try await service.followedQuestions()
+    }
+
     func detail(postID: UnifiedPostID) async throws -> UnifiedPost {
         let detail = try await service.detail(id: postID.rawID)
         var post = Self.unifiedPost(detail.summary)
@@ -108,6 +116,24 @@ struct ZhihuProvider: PlatformContentProvider {
         return result
     }
 
+    /// batch59（反馈6）：本地关注问题最新帖。本地只存
+    /// 问题标题无 questionID，按标题搜索并优先留所属
+    /// 问题标题匹配的回答；无匹配时保留搜索结果
+    /// （同话题页无 questionID 时的口径）。
+    func topicFeedPage(name: String) async throws -> FeedPage {
+        var page = try await search(query: name)
+        let matched = page.posts.filter {
+            $0.title == name
+                || $0.topics.contains { $0.name == name }
+        }
+        if !matched.isEmpty { page.posts = matched }
+        page.posts.sort {
+            ($0.createdAt ?? .distantPast)
+                > ($1.createdAt ?? .distantPast)
+        }
+        return page
+    }
+
     func account() async -> UnifiedAccount {
         let s = await service.accountSummary()
         guard s.isLoggedIn else { return UnifiedAccount(platform: .zhihu) }
@@ -152,13 +178,8 @@ struct ZhihuProvider: PlatformContentProvider {
         await service.removeLocalHistory(id: id)
     }
     func clearLocalHistory() async { await service.clearLocalHistory() }
-    func onlineHistory(cursor: String?) async throws -> ZhihuPage<ZhihuOnlineHistoryEntry> {
-        try await service.onlineHistory(cursor: cursor)
-    }
-    func deleteOnlineHistory(_ entry: ZhihuOnlineHistoryEntry) async throws {
-        try await service.deleteOnlineHistory(
-            contentToken: entry.contentToken, contentType: entry.contentType)
-    }
+    // batch59（反馈10）：浏览记录只本地，知乎账号浏览
+    // 记录不再拉取合并，在线历史包装已移除。
     func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo> {
         try await service.collections(profileKey: profileKey, cursor: cursor)
     }
@@ -196,6 +217,75 @@ struct ZhihuProvider: PlatformContentProvider {
         }
         return nil
     }
+    /// batch53（反馈2）：问题回答流（话题类页面热门栏，
+    /// 接口默认热门排序）+ 回答/关注统计。
+    func questionAnswersFeed(questionID: String) async throws -> FeedPage {
+        var result = Self.feedPage(try await service.questionAnswers(
+            questionID: questionID, cursor: nil))
+        result.posts = UnifiedFilterStore.load().apply(to: result.posts)
+        return result
+    }
+    func questionStats(questionID: String)
+        async -> (answers: Int, followers: Int)? {
+        guard let detail = try? await service.detail(
+            id: "question:\(questionID)") else { return nil }
+        let answers = detail.summary.answerCount
+        let followers = detail.summary.followerCount
+        guard answers > 0 || followers > 0 else { return nil }
+        return (answers, followers)
+    }
+    /// batch59（反馈7）：平台收藏夹内容。每平台一个
+    /// 文件夹口径下，知乎多个收藏夹合并展示（并发拉
+    /// 前 5 个夹首页、去重按 id）；夹更多时如实标注
+    /// 只合并了前几个，不冒充全量。删除条目走
+    /// setCollected 从所在夹移除。
+    func platformFavoritesPage(cursor: String?) async throws -> FeedPage {
+        let collections = try await service.collections(
+            profileKey: nil, cursor: nil)
+        guard !collections.items.isEmpty else {
+            return FeedPage(degradedNote: "知乎账号暂无收藏夹")
+        }
+        let targets = Array(collections.items.prefix(5))
+        let groups = await withTaskGroup(
+            of: [UnifiedPost].self
+        ) { group in
+            for collection in targets {
+                group.addTask { [service] in
+                    let page = try? await service.collectionItems(
+                        collectionID: collection.id, cursor: nil)
+                    return (page?.items ?? []).map(Self.unifiedPost)
+                }
+            }
+            var collected: [[UnifiedPost]] = []
+            for await posts in group { collected.append(posts) }
+            return collected
+        }
+        var posts = UnifiedLocalFollowingFeed.merged(groups)
+        for index in posts.indices {
+            posts[index].viewerState.isCollected = true
+        }
+        var note: String?
+        if collections.items.count > targets.count
+            || collections.hasMore {
+            note = "知乎有多个收藏夹，此处合并显示前 \(targets.count) 个夹的内容"
+        }
+        return FeedPage(posts: posts, degradedNote: note)
+    }
+
+    /// batch59（反馈8）：知乎屏蔽走已有 blockAuthor/
+    /// unblockAuthor。注意现有实现只写本机
+    /// ZhihuAppSettings、不发账号请求（见台账风险），
+    /// 统一层本地屏蔽记录另行保存。
+    func setAuthorBlocked(_ author: UnifiedAuthor, routeOwner: String,
+                          blocked: Bool) async throws {
+        if blocked {
+            try await service.blockAuthor(
+                id: author.id, name: author.name)
+        } else {
+            await service.unblockAuthor(id: author.id)
+        }
+    }
+
     func blocklist() async -> ZhihuBlocklist { await service.blocklist() }
     func addBlockedKeyword(_ keyword: String) async throws {
         try await service.addBlockedKeyword(keyword)
@@ -227,27 +317,6 @@ struct ZhihuProvider: PlatformContentProvider {
         "zhihu|\(videoID)|\(contentID)|\(contentType)"
     }
 
-    /// 在线历史条目 → 统一帖（能解析出内容标识才进详情，
-    /// 解析不出返回 nil，UI 走网页链接不编造帖子）。
-    static func unifiedPost(onlineEntry entry: ZhihuOnlineHistoryEntry) -> UnifiedPost? {
-        guard let url = entry.webURL,
-              let rawID = Self.rawID(fromZhihuURL: url) else { return nil }
-        var post = UnifiedPost(
-            id: UnifiedPostID(platform: .zhihu, rawID: rawID),
-            routeOwner: "zhihu",
-            author: UnifiedAuthor(name: entry.authorName ?? ""),
-            createdAt: entry.readAt,
-            title: entry.title.isEmpty ? nil : entry.title,
-            body: RichText(parsing: entry.summary),
-            kindLabel: entry.detailText)
-        if rawID.hasPrefix("zvideo:") {
-            let videoID = String(rawID.dropFirst("zvideo:".count))
-            post.videoRef = videoRef(
-                videoID: videoID, contentID: videoID, contentType: "zvideo")
-        }
-        return post
-    }
-
     static func unifiedPost(localEntry entry: ZhihuLocalHistoryEntry) -> UnifiedPost {
         var post = UnifiedPost(
             id: UnifiedPostID(platform: .zhihu, rawID: entry.id),
@@ -266,23 +335,54 @@ struct ZhihuProvider: PlatformContentProvider {
         return post
     }
 
-    private static func rawID(fromZhihuURL url: URL) -> String? {
-        let parts = url.path.split(separator: "/").map(String.init)
-        guard let first = parts.first, parts.count >= 2, !parts[1].isEmpty else {
-            return nil
+    // batch37：作者资料/发布/联系人/私信真接口。
+    func authorProfileInfo(author: UnifiedAuthor, routeOwner: String)
+        async -> UnifiedAuthorProfile
+    {
+        guard let key = author.handle, !key.isEmpty,
+              let p = try? await service.authorProfile(profileKey: key)
+        else {
+            return UnifiedAuthorProfile(
+                author: author, note: "知乎作者资料加载失败")
         }
-        switch first {
-        case "question":
-            if parts.count >= 4, parts[2] == "answer" {
-                return "answer:\(parts[3])"
-            }
-            return "question:\(parts[1])"
-        case "answer": return "answer:\(parts[1])"
-        case "article", "p": return "article:\(parts[1])"
-        case "pin": return "pin:\(parts[1])"
-        case "zvideo": return "zvideo:\(parts[1])"
-        default: return nil
+        return UnifiedAuthorProfile(
+            author: Self.unifiedAuthor(p.author),
+            bio: p.bio.isEmpty ? nil : p.bio,
+            followingCount: p.followingCount,
+            followersCount: p.followerCount,
+            postsCount: p.postsCount,
+            isFollowing: p.isFollowing)
+    }
+
+    func authorFeedPage(author: UnifiedAuthor, routeOwner: String,
+                        cursor: String?) async throws -> FeedPage {
+        guard let key = author.handle, !key.isEmpty else {
+            throw UnifiedError.unsupported("缺少知乎作者标识（url_token）")
         }
+        return Self.feedPage(try await service.authorPosts(
+            profileKey: key, cursor: cursor))
+    }
+
+    func contacts(author: UnifiedAuthor, routeOwner: String,
+                  kind: UnifiedContactKind, cursor: String?)
+        async throws -> (authors: [UnifiedAuthor], nextCursor: String?)
+    {
+        guard let key = author.handle, !key.isEmpty else {
+            throw UnifiedError.unsupported("缺少知乎作者标识（url_token）")
+        }
+        let page = try await service.contacts(
+            profileKey: key, followers: kind == .followers,
+            cursor: cursor)
+        return (page.items.map(Self.unifiedAuthor), page.nextCursor)
+    }
+
+    func sendDirectMessage(author: UnifiedAuthor, routeOwner: String,
+                           text: String) async throws {
+        guard !author.id.isEmpty, author.id != "0" else {
+            throw UnifiedError.unsupported("缺少知乎作者标识，无法发私信")
+        }
+        try await service.sendDirectMessage(
+            receiverID: author.id, text: text)
     }
 
     // MARK: 映射唯一落点

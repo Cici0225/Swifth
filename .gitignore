@@ -18,3 +18,10 @@ Modules/Zhihu/Resources/Emojis/*.png
 .DS_Store
 xcuserdata/
 *.xcuserstate
+
+# 本地构建/工具
+*.log
+.bsp/
+.sourcekit-lsp/
+xtool.yml
+*.bak

@@ -583,6 +583,62 @@ extension TiebaAPI {
         return ForumMembership(forumID: forumID, isFollowed: followed)
     }
 
+    /// batch59（反馈8）：拉黑/取消拉黑用户。贴吧个人
+    /// 黑名单端点无公开文档（吧务黑名单是另一套），
+    /// 防御式多候选依次尝试：签名表单带 BDUSS/tbs/
+    /// portrait/uid，任一回 error_code=0 才算成功；
+    /// 全部失败抛最后一个错误如实提示，调用方本地
+    /// 屏蔽仍生效，不假装已同步账号。
+    func setUserBlocked(
+        account: Account,
+        portrait: String?,
+        userID: Int64,
+        name: String,
+        blocked: Bool
+    ) async throws {
+        let tbs = try await refreshedClientTBS(for: account)
+        try Task.checkCancellation()
+        var fields: [String: String] = [
+            "BDUSS": account.bduss,
+            "_client_version": TiebaClientVersion.v22.rawValue,
+            "tbs": tbs,
+        ]
+        if let portrait, !portrait.isEmpty {
+            fields["portrait"] = portrait
+            fields["friend_portrait"] = portrait
+        }
+        if userID > 0 {
+            fields["uid"] = "\(userID)"
+            fields["user_id"] = "\(userID)"
+        }
+        if !name.isEmpty { fields["un"] = name }
+        let paths = blocked
+            ? ["/c/c/user/block", "/c/c/user/addblacklist",
+               "/c/c/blacklist/add"]
+            : ["/c/c/user/unblock", "/c/c/user/removeblacklist",
+               "/c/c/blacklist/remove"]
+        var lastError: Error?
+        for path in paths {
+            do {
+                let response = try await client.postForm(
+                    .userBlock(path: path),
+                    fields: fields,
+                    headers: ["User-Agent": "tieba/\(TiebaClientVersion.v22.rawValue)"],
+                    signingSecret: "tiebaclient!!!",
+                    as: TiebaMutationResponseDTO.self
+                )
+                try TiebaResponseValidator.validate(
+                    code: response.errorCode,
+                    message: response.errorMessage)
+                return
+            } catch {
+                if error is CancellationError { throw error }
+                lastError = error
+            }
+        }
+        throw lastError ?? TiebaMutationError.invalidUserID
+    }
+
     private func resolvedForumID(for forum: Forum) async throws -> Int64 {
         if forum.id > 0 { return forum.id }
         let name = forum.name.trimmingCharacters(in: .whitespacesAndNewlines)

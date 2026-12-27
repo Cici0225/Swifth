@@ -1,37 +1,24 @@
 # Swifth
 
-贴吧 / 知乎 / 微博 / X 四合一自用 iOS App，对照 `Cici0225/Swift`
+贴吧 / 知乎 / 微博 / X / RSS 五模块自用 iOS App（版本 1.0.0，构建 2），对照 `Cici0225/Swift`
 逐行核对重写：规范 / 有用 / 同类功能统一写法，控件尽可能用
 Swift 6 原生液态玻璃（iOS 26）。
 
-- Bundle ID：`com.cici0225.swifth`（模块
-  `com.cici0225.swifth.tieba` / `.zhihu` / `.weibo`）。
+- Bundle ID：`come.swifth.com`（模块
+  `come.swifth.com.tieba` / `.zhihu` / `.weibo`）。
   新 ID 意味着四平台需重新登录，旧 Swift 数据不迁移。
 - 显示名：Swifth；App 模块名 `SwifthApp`。
 - 构建真相源：`project.yml`（XcodeGen），全 target Swift 6 语言模式，
   iOS 26.0 起，iPhone + iPad，zh-Hans，主题跟随系统。
 - 唯一 SPM 依赖：SwiftProtobuf 1.38.1（exactVersion，Apache-2.0）。
 
-## 现状（批次5收尾时）
+## 现状（1.0.0，batch78）
 
-已落地：
-
-- **批次0 骨架**：公开库、project.yml、空壳 App、三模块、CI
-  （macos-15 + Xcode 26.3 出未签名 IPA）。
-- **批次1 统一层 + 首页壳**：`App/Unified/` 八类唯一实现
-  （卡片 / 列表 / 详情 / 评论 / 筛选 / 转场 / 图片 / 账号），
-  首页顶栏三段式（左「首页」、中搜索框、右聚合切换），
-  底栏 iOS 26 原生 `TabView` minimize + search role；
-  发布功能全部砍掉（无发帖入口、无发布字段）。
-- **批次2-4 四平台接口**：贴吧 / 知乎 / 微博 / X 各自的边界模型、
-  Core 服务协议、账号 actor 宿主、Provider（实现统一层
-  `PlatformContentProvider`）与统一页收编；聚合混排只含
-  微博 / 贴吧 / 知乎，X 独立入口、未勾选零请求。
-
-**Core 内部实现待迁入**（数据链路尚不可用，如实占位不编造）：
-各平台现为 `Unavailable*CoreService` 占位，feed / 详情 / 评论
-会如实报错或标注降级。逐文件迁入总顺序与清单见
-`docs/MIGRATION-5.md`；迁入完成前不要把本包当日常主力。
+四平台信息流、详情、评论、关注、搜索、话题类页面、个人主页、
+收藏/屏蔽/浏览记录/笔记/离线缓存与 RSS 阅读已落地；统一层
+`App/Unified/` 为卡片、列表、详情、评论等同类功能的唯一实现，
+平台模块只注入数据。底栏五模块：首页 / 话题 / RSS / 我的 / 搜索。
+逐批核对台账见 `docs/MIGRATION-*.md`（至 batch78）。
 
 ## 安装（SideStore / AltStore 重签）
 
@@ -51,19 +38,7 @@ CI 出的是**未签名 IPA**，不需要 Apple 账号或 secret：
 
 ## 批次与台账
 
-按模块分批、每批 CI 绿 + IPA 才推进，逐行核对台账在 `docs/`：
-
-| 批次 | 范围 | 状态 |
-|---|---|---|
-| 0 骨架 | 建库、project.yml、空壳、三模块占位、CI | 已落地，首跑出包 |
-| 1 统一层 | App/Unified 全部 + Shell + Pages 骨架 | 已落地（未真机验收） |
-| 2 贴吧 | 边界模型/协议/Provider/统一页；Core 待迁入 | 接口落地，Core 待迁 |
-| 3 知乎 | 同上；表情资源管线待 Core 迁入验证 | 接口落地，Core 待迁 |
-| 4 微博/X | 双协议/双 Provider；X 独立入口 | 接口落地，Core 待迁 |
-| 5 收尾 | Tests 骨架、README/关于页、图标占位说明、Core 迁入总序 | 本批次 |
-
-旧树（Sources/TiebaNative、TiebaLite、Extensions、Vendor、
-Bazel 等）不进本仓，仅作行为参照。
+逐批台账在 `docs/MIGRATION-*.md`，1.0.0 对应 batch78。
 
 ## 统一层规范摘要
 
@@ -72,9 +47,17 @@ Bazel 等）不进本仓，仅作行为参照。
 宿主），模块只提供登录 + 内容接口 + 账号宿主，禁止模块自带
 同类 UI、禁止自绘模拟液态玻璃。详见 `AGENTS.md`。
 
+## 功能缺失
+
+以下功能尚未实现或不完整，如实标注，不冒充已完成：
+
+- **我的页全平台数据**：原阶段 3 已从计划去掉，先不补。
+- **推送**：本地通知为待补功能，真机问题未完全修复。
+- **私信**：私信功能整体不做（无私信列表/会话/发送入口）。
+
 ## 来源与许可证
 
-上游：TiebaPure（贴吧）、ZhihuPlusPlus（知乎）、Tidemeld
+上游：TiebaPure（贴吧）、zhihu-plus-plus-IOS 知乎++ iOS 版（知乎）、Tidemeld
 （微博/X），SwiftProtobuf 1.38.1（Apache-2.0，SPM）。
 整体 AGPL-3.0；各上游 LICENSE 随 Core 迁入（贴吧/知乎随
 各自 framework，微博在 App 包根），版权与许可证声明保留

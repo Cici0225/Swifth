@@ -211,10 +211,41 @@ struct Topic: Sendable, Hashable {
         else { return nil }
         let object = map["object"]
         let counts = map["count"]
+        // batch54（反馈2）：object.image.url 是超话
+        // 拼图封面（真机显首帖四宫格），不是图标。
+        // 图标优先头像类字段（防御多键+嵌套
+        // user/page），普通话题无头像字段时才回退
+        // image；超话只有拼图时宁缺勿错显 #。
+        // batch55（反馈1）：微博部分话题图标仍缺失，
+        // 头像键再扩（cover/head/portrait/logo 等）
+        // 并钻 object.user/page/info/head 嵌套。
+        let avatarKeys = ["avatar_hd", "avatar_large",
+                          "avatar_url", "avatar",
+                          "profile_image_url", "icon_url",
+                          "icon", "pic_url", "page_pic",
+                          "cover_url", "cover", "head_pic",
+                          "head_url", "portrait", "logo",
+                          "logo_url", "image_url", "thumb_url",
+                          "thumbnail_pic", "bmiddle_pic"]
+        var icon: String?
+        for key in avatarKeys where icon == nil {
+            icon = object?[key]?.url
+                ?? object?[key]?["url"]?.url
+                ?? object?["user"]?[key]?.url
+                ?? object?["user"]?[key]?["url"]?.url
+                ?? object?["page"]?[key]?.url
+                ?? object?["info"]?[key]?.url
+                ?? object?["head"]?[key]?.url
+        }
+        if icon == nil, !name.contains("超话") {
+            icon = object?["image"]?["url"]?.url
+        }
+        devLog("topicHeads \(name) icon=\(icon != nil) "
+               + "shape=\(object?.shape(maxDepth: 1) ?? "nil")")
         return Topic(
             name: name,
             summary: object?["summary"]?.string,
-            imageURL: object?["image"]?["url"]?.url,
+            imageURL: icon,
             reads: counts?["read"]?.int,
             mentions: counts?["mention"]?.int,
             authors: counts?["ori_uv"]?.int)

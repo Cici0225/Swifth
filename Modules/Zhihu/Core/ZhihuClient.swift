@@ -33,6 +33,8 @@ final class ZhihuCookieJar: @unchecked Sendable {
     private let persistLock = NSLock()
 
     init() {
+        // batch52（反馈1）：读凭据前先清卸载残留。
+        ZhihuKeychain.dropLeftovers()
         if let data = ZhihuKeychain.data(for: keychainAccount),
            let saved = try? JSONDecoder().decode([String: String].self, from: data) {
             storage = saved

@@ -161,7 +161,6 @@ struct ZhihuDetailExtrasView: View {
     @State private var isLoadingNext = false
     @State private var nextError: String?
     @State private var reachedEnd = false
-    @State private var blockMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -172,16 +171,15 @@ struct ZhihuDetailExtrasView: View {
             }
             if let questionID = post.questionID, !questionID.isEmpty {
                 HStack(spacing: 12) {
-                    Button {
+                    // batch59 补充11：关注问题同统一
+                    // 关注组件（文案带「问题」）。
+                    UnifiedFollowButton(
+                        following: isFollowingQuestion == true,
+                        busy: isTogglingFollow,
+                        followTitle: "关注问题",
+                        followingTitle: "已关注问题") {
                         Task { await toggleFollow(questionID: questionID) }
-                    } label: {
-                        Label(
-                            isFollowingQuestion == true ? "已关注问题" : "关注问题",
-                            systemImage: isFollowingQuestion == true
-                                ? "checkmark.circle.fill" : "plus.circle")
                     }
-                    .buttonStyle(.glass)
-                    .disabled(isTogglingFollow)
                     if post.id.rawID.hasPrefix("answer:") {
                         Button {
                             Task { await loadNext(questionID: questionID) }
@@ -209,14 +207,8 @@ struct ZhihuDetailExtrasView: View {
                     }
                 }
             }
-            if !post.author.id.isEmpty, post.author.id != "0" {
-                Button(role: .destructive) {
-                    Task { await blockAuthor() }
-                } label: {
-                    Label("在 Swifth 中屏蔽该作者", systemImage: "person.slash")
-                        .font(.footnote)
-                }
-            }
+            // batch27（反馈2）：屏蔽按钮迁统一详情正文下方
+            // 四平台同一位置、再点取消，此处不再重复一份。
             if let followError {
                 Text(followError).font(.footnote).foregroundStyle(.red)
             }
@@ -226,9 +218,6 @@ struct ZhihuDetailExtrasView: View {
             if reachedEnd {
                 Text("已经是最后一个回答了")
                     .font(.footnote).foregroundStyle(.secondary)
-            }
-            if let blockMessage {
-                Text(blockMessage).font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationDestination(item: $nextPost) { next in
@@ -278,54 +267,54 @@ struct ZhihuDetailExtrasView: View {
         }
     }
 
-    private func blockAuthor() async {
-        do {
-            try await provider.blockAuthor(post.author)
-            blockMessage = "已屏蔽 \(post.author.name)，可在「我的 → 知乎屏蔽设置」取消"
-        } catch {
-            blockMessage = error.localizedDescription
-        }
-    }
 }
 
 /// 浏览历史：本机（本地记录，可删/清空）+ 知乎在线
 /// （账号记录，须登录，可删；旧 HistoryView 双页签迁入）。
 struct ZhihuHistoryPage: View {
-    private enum Source: String, CaseIterable {
-        case local = "本机"
-        case online = "知乎"
-    }
     var provider = ZhihuProvider()
-    @State private var source: Source = .local
+    /// batch59（反馈10）：浏览记录只存本机，不再拉取
+    /// 知乎账号浏览记录。
     @State private var localEntries: [ZhihuLocalHistoryEntry] = []
-    @State private var onlineEntries: [ZhihuOnlineHistoryEntry] = []
-    @State private var onlineCursor: String?
-    @State private var onlineHasMore = false
-    @State private var onlineLoaded = false
-    @State private var errorMessage: String?
     @State private var confirmClear = false
 
     var body: some View {
         List {
-            Picker("来源", selection: $source) {
-                ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            if localEntries.isEmpty {
+                UnifiedEmptyState(
+                    title: "暂无本机历史",
+                    systemImage: "clock.arrow.circlepath",
+                    message: "在 Swifth 里读过的知乎回答、文章、想法、问题和视频会出现在这里，浏览记录只存本机。")
             }
-            .pickerStyle(.segmented)
-            if let errorMessage {
-                Text(errorMessage).font(.footnote).foregroundStyle(.red)
-            }
-            switch source {
-            case .local: localRows
-            case .online: onlineRows
+            ForEach(localEntries) { entry in
+                NavigationLink(value: ZhihuProvider.unifiedPost(localEntry: entry)
+                    .freshPushCopy()) {
+                    UnifiedListRow(
+                        author: UnifiedAuthor(
+                            name: entry.authorName ?? "",
+                            avatarURL: entry.avatarURL),
+                        title: entry.title.isEmpty ? entry.kindLabel : entry.title,
+                        subtitle: entry.excerpt,
+                        badge: entry.kindLabel,
+                        subtitleLineLimit: 2)
+                }
+                .swipeActions {
+                    Button("删除", role: .destructive) {
+                        Task {
+                            await provider.removeLocalHistory(id: entry.id)
+                            localEntries.removeAll { $0.id == entry.id }
+                        }
+                    }
+                }
             }
         }
-        .navigationTitle("知乎浏览历史")
+        .navigationTitle("浏览记录")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: UnifiedPost.self) { post in
             UnifiedDetailView(post: post)
         }
         .toolbar {
-            if source == .local, !localEntries.isEmpty {
+            if !localEntries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("清空") { confirmClear = true }
                 }
@@ -341,112 +330,8 @@ struct ZhihuHistoryPage: View {
             }
         }
         .task { localEntries = await provider.localHistory() }
-        .onChange(of: source) { _, newValue in
-            if newValue == .online, !onlineLoaded {
-                Task { await loadOnline(reset: true) }
-            }
-        }
         .refreshable {
-            if source == .online {
-                await loadOnline(reset: true)
-            } else {
-                localEntries = await provider.localHistory()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var localRows: some View {
-        if localEntries.isEmpty {
-            UnifiedEmptyState(
-                title: "暂无本机历史", systemImage: "clock.arrow.circlepath",
-                message: "在 Swifth 里读过的知乎回答、文章、想法、问题和视频会出现在这里")
-        }
-        ForEach(localEntries) { entry in
-            NavigationLink(value: ZhihuProvider.unifiedPost(localEntry: entry)
-                .freshPushCopy()) {
-                UnifiedListRow(
-                    author: UnifiedAuthor(
-                        name: entry.authorName ?? "",
-                        avatarURL: entry.avatarURL),
-                    title: entry.title.isEmpty ? entry.kindLabel : entry.title,
-                    subtitle: entry.excerpt,
-                    badge: entry.kindLabel,
-                    subtitleLineLimit: 2)
-            }
-            .swipeActions {
-                Button("删除", role: .destructive) {
-                    Task {
-                        await provider.removeLocalHistory(id: entry.id)
-                        localEntries.removeAll { $0.id == entry.id }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var onlineRows: some View {
-        Text("知乎账号在官方 App 和网页上的浏览记录；Swifth 不上报阅读记录，这里看不到在本应用里读过的内容。")
-            .font(.footnote).foregroundStyle(.secondary)
-        if onlineLoaded, onlineEntries.isEmpty, errorMessage == nil {
-            UnifiedEmptyState(title: "没有浏览记录", systemImage: "clock")
-        }
-        ForEach(onlineEntries) { entry in
-            Group {
-                if let post = ZhihuProvider.unifiedPost(onlineEntry: entry) {
-                    NavigationLink(value: post.freshPushCopy()) {
-                        onlineRow(entry)
-                    }
-                } else if let url = entry.webURL {
-                    Link(destination: url) { onlineRow(entry) }
-                } else {
-                    onlineRow(entry)
-                }
-            }
-            .swipeActions {
-                Button("删除", role: .destructive) {
-                    Task { await deleteOnline(entry) }
-                }
-            }
-        }
-        if onlineHasMore {
-            Button("加载更多") { Task { await loadOnline(reset: false) } }
-        }
-    }
-
-    private func onlineRow(_ entry: ZhihuOnlineHistoryEntry) -> some View {
-        UnifiedListRow(
-            author: entry.authorName.map { UnifiedAuthor(name: $0) },
-            title: entry.title.isEmpty ? entry.detailText : entry.title,
-            subtitle: entry.summary,
-            badge: entry.detailText,
-            subtitleLineLimit: 2)
-    }
-
-    private func loadOnline(reset: Bool) async {
-        do {
-            let page = try await provider.onlineHistory(
-                cursor: reset ? nil : onlineCursor)
-            onlineEntries = reset ? page.items : onlineEntries + page.items
-            onlineCursor = page.nextCursor
-            onlineHasMore = page.hasMore
-            onlineLoaded = true
-            errorMessage = nil
-        } catch {
-            // 未登录/风控如实显示，不显示成空历史。
-            errorMessage = error.localizedDescription
-            onlineLoaded = true
-        }
-    }
-
-    private func deleteOnline(_ entry: ZhihuOnlineHistoryEntry) async {
-        do {
-            try await provider.deleteOnlineHistory(entry)
-            onlineEntries.removeAll { $0.id == entry.id }
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+            localEntries = await provider.localHistory()
         }
     }
 }
@@ -455,7 +340,7 @@ struct ZhihuHistoryPage: View {
 /// 非 nil 为 TA 的公开收藏夹（旧 CollectionsView 迁入）。
 struct ZhihuCollectionsPage: View {
     var profileKey: String? = nil
-    var title: String = "我的知乎收藏"
+    var title: String = "我的收藏"
     var provider = ZhihuProvider()
     @State private var collections: [ZhihuCollectionInfo] = []
     @State private var cursor: String?
@@ -526,81 +411,5 @@ struct ZhihuCollectionItemsPage: View {
         })
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 屏蔽名单编辑（旧 BlocklistView 迁入）：屏蔽词增删、
-/// 屏蔽用户解除；过滤在 Core 早已生效，本页补编辑入口。
-struct ZhihuBlocklistPage: View {
-    var provider = ZhihuProvider()
-    @State private var blocklist = ZhihuBlocklist()
-    @State private var newKeyword = ""
-    @State private var errorMessage: String?
-
-    var body: some View {
-        List {
-            Section {
-                HStack {
-                    TextField("添加屏蔽词", text: $newKeyword)
-                        .onSubmit { Task { await add() } }
-                    Button("添加") { Task { await add() } }
-                        .disabled(newKeyword
-                            .trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                ForEach(blocklist.keywords, id: \.self) { keyword in
-                    Text(keyword)
-                }
-                .onDelete { offsets in
-                    Task {
-                        for index in offsets {
-                            await provider.removeBlockedKeyword(
-                                blocklist.keywords[index])
-                        }
-                        blocklist = await provider.blocklist()
-                    }
-                }
-            } header: {
-                Text("屏蔽词")
-            } footer: {
-                Text("标题或摘要包含屏蔽词的知乎内容将不会出现在信息流中。")
-            }
-            Section {
-                if blocklist.users.isEmpty {
-                    Text("在知乎详情页可屏蔽作者").foregroundStyle(.secondary)
-                }
-                ForEach(blocklist.users) { user in
-                    Text(user.name)
-                }
-                .onDelete { offsets in
-                    Task {
-                        for index in offsets {
-                            await provider.unblockAuthor(
-                                id: blocklist.users[index].id)
-                        }
-                        blocklist = await provider.blocklist()
-                    }
-                }
-            } header: {
-                Text("屏蔽用户")
-            }
-            if let errorMessage {
-                Text(errorMessage).font(.footnote).foregroundStyle(.red)
-            }
-        }
-        .navigationTitle("知乎屏蔽设置")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { EditButton() }
-        .task { blocklist = await provider.blocklist() }
-    }
-
-    private func add() async {
-        do {
-            try await provider.addBlockedKeyword(newKeyword)
-            newKeyword = ""
-            errorMessage = nil
-            blocklist = await provider.blocklist()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
     }
 }

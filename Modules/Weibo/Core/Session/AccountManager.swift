@@ -42,7 +42,9 @@ struct SocialAccount: Codable, Sendable, Equatable, Identifiable {
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "tidemeld") + ".accounts",
+            // batch52：service 随 bundle（come.swifth.com.accounts，
+            // 微博/X 共用）；兜底名同正式包名口径。
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "come.swifth.com") + ".accounts",
             kSecAttrAccount as String: "accounts",
         ]
     }

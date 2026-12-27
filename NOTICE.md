@@ -27,7 +27,7 @@ UpstreamCatalog 逐项对照一致。
 1. **App 包根 `LICENSE` 是微博 GPL-3.0，不是整体 AGPL。**
    About 页逐项标注，
    不得把包根 LICENSE 说成 Swifth 整体许可证；整体 AGPL
-   全文读 `com.cici0225.swifth.zhihu` framework 的 LICENSE
+   全文读 `come.swifth.com.zhihu` framework 的 LICENSE
    （与根 LICENSE 同文本）。
 2. **PRIVACY/TERMS 是 Tidemeld 上游文档**，内容含 Swifth 已
    剥离的发布功能描述（如发微博/上传图片）。About 入口应

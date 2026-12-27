@@ -6,7 +6,45 @@ import Security
 /// 登录 Cookie 属于凭据，存放在 ZhihuKeychain 而不是 UserDefaults。
 /// service 换新 Bundle ID 命名空间：新装重新登录，不读旧 Swift 数据。
 enum ZhihuKeychain {
-    private static let service = "com.cici0225.swifth.zhihu"
+    private static let service = "come.swifth.com.zhihu"
+
+    /// batch52（反馈1）：首次安装清理。钥匙串不随卸载
+    /// 删除，重装后旧 Cookie 残留会被读出已登录；新
+    /// 容器首启时凭据创建早于容器创建即残留，清除。
+    /// 同 bundle 升级：哨兵已在跳过；batch51 升上来
+    /// 哨兵不在但凭据创建晚于容器（本容器内登录），
+    /// 保留不误清，只补写哨兵。
+    static func dropLeftovers(defaults: UserDefaults = .standard) {
+        let marker = "come.swifth.com.zhihu.installed"
+        guard !defaults.bool(forKey: marker) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess,
+           let attributes = result as? [String: Any],
+           let credentialDate =
+               attributes[kSecAttrCreationDate as String] as? Date,
+           let documents = FileManager.default.urls(
+               for: .documentDirectory, in: .userDomainMask).first,
+           let sandboxDate = (try? FileManager.default
+               .attributesOfItem(atPath: documents.path))?[.creationDate]
+               as? Date,
+           credentialDate < sandboxDate {
+            let deleteQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+            ]
+            SecItemDelete(deleteQuery as CFDictionary)
+        }
+        // 查询失败/无凭据也写哨兵：无残留可清，后续登录
+        // 凭据创建必晚于容器，不会被误判（哨兵已在）。
+        defaults.set(true, forKey: marker)
+    }
 
     static func data(for account: String) -> Data? {
         let query: [String: Any] = [

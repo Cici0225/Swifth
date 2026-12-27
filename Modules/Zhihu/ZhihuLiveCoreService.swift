@@ -123,6 +123,32 @@ public struct ZhihuLiveCoreService: ZhihuCoreService {
     public func unblockAuthor(id: String) async {
         await ZhihuCoreEngine.shared.unblockAuthor(id: id)
     }
+    public func hotSearchWords() async throws -> [String] {
+        try await ZhihuCoreEngine.shared.hotSearchWords()
+    }
+    public func followedQuestions() async throws -> [ZhihuFollowedQuestion] {
+        try await ZhihuCoreEngine.shared.followedQuestions()
+    }
+    public func authorProfile(profileKey: String)
+        async throws -> ZhihuAuthorProfile {
+        try await ZhihuCoreEngine.shared.authorProfile(profileKey: profileKey)
+    }
+    public func authorPosts(profileKey: String, cursor: String?)
+        async throws -> ZhihuPage<ZhihuItemSummary> {
+        try await ZhihuCoreEngine.shared.authorPosts(
+            profileKey: profileKey, cursor: cursor)
+    }
+    public func contacts(profileKey: String, followers: Bool,
+                         cursor: String?)
+        async throws -> ZhihuPage<ZhihuAuthorSummary> {
+        try await ZhihuCoreEngine.shared.contacts(
+            profileKey: profileKey, followers: followers, cursor: cursor)
+    }
+    public func sendDirectMessage(receiverID: String, text: String)
+        async throws {
+        try await ZhihuCoreEngine.shared.sendDirectMessage(
+            receiverID: receiverID, text: text)
+    }
 }
 
 @MainActor
@@ -706,6 +732,30 @@ final class ZhihuCoreEngine {
         }
     }
 
+    func hotSearchWords() async throws -> [String] {
+        await primeIfNeeded()
+        do { return try await ZhihuAPI.hotSearch() }
+        catch { throw Self.mapError(error) }
+    }
+
+    func followedQuestions() async throws -> [ZhihuFollowedQuestion] {
+        await primeIfNeeded()
+        // batch33（反馈8）：已登录但缓存 profile 缺
+        // url_token 时先刷新 profile 再判定，不直接
+        // 误报未登录（关注页误显「登录后显示」根因）。
+        if ZhihuAccountStore.shared.isLoggedIn,
+           ZhihuAccountStore.shared.profile?.urlToken?.isEmpty != false {
+            try? await ZhihuAccountStore.shared.refreshProfile()
+        }
+        guard ZhihuAccountStore.shared.isLoggedIn,
+              let token = ZhihuAccountStore.shared.profile?.urlToken,
+              !token.isEmpty else {
+            throw ZhihuError.notLoggedIn
+        }
+        do { return try await ZhihuAPI.followedQuestions(token: token) }
+        catch { throw Self.mapError(error) }
+    }
+
     func collections(profileKey: String?, cursor: String?) async throws -> ZhihuPage<ZhihuCollectionInfo> {
         await primeIfNeeded()
         let key: String
@@ -846,6 +896,94 @@ final class ZhihuCoreEngine {
 
     func unblockAuthor(id: String) {
         ZhihuAppSettings.shared.unblockUser(id: id)
+    }
+
+    // batch37：作者主页三件套 + 私信。
+    func authorProfile(profileKey: String)
+        async throws -> ZhihuAuthorProfile {
+        await primeIfNeeded()
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw ZhihuError.unsupported("缺少知乎作者标识（url_token）")
+        }
+        do {
+            let p = try await ZhihuAPI.people(key)
+            var result = ZhihuAuthorProfile()
+            result.author.id = p.id
+            result.author.name = p.name
+            result.author.headline = p.headline.isEmpty ? nil : p.headline
+            result.author.avatarURL = p.avatarURL
+            result.author.profileKey = p.urlToken.isEmpty ? key : p.urlToken
+            result.bio = p.description.isEmpty ? p.headline : p.description
+            result.followingCount = p.followingCount
+            result.followerCount = p.followerCount
+            result.postsCount = p.answerCount + p.articleCount
+            result.isFollowing = p.isFollowing
+            return result
+        } catch { throw Self.mapError(error) }
+    }
+
+    func authorPosts(profileKey: String, cursor: String?)
+        async throws -> ZhihuPage<ZhihuItemSummary> {
+        await primeIfNeeded()
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw ZhihuError.unsupported("缺少知乎作者标识（url_token）")
+        }
+        let page = try await paged(
+            initialURL: ZhihuAPI.memberContentURL(key, kind: .answer),
+            cursor: cursor, include: ZhihuAPI.feedInclude
+        ) { data in ZhihuFeedParser.items(from: data) }
+        var items: [ZhihuItemSummary] = []
+        for item in page.items {
+            itemsByID[item.id] = item
+            items.append(Self.summary(from: item))
+        }
+        return ZhihuPage(items: items, nextCursor: page.nextCursor,
+                         hasMore: page.hasMore)
+    }
+
+    func contacts(profileKey: String, followers: Bool, cursor: String?)
+        async throws -> ZhihuPage<ZhihuAuthorSummary> {
+        await primeIfNeeded()
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw ZhihuError.unsupported("缺少知乎作者标识（url_token）")
+        }
+        return try await paged(
+            initialURL: ZhihuAPI.contactsURL(key, followers: followers),
+            cursor: cursor,
+            include: "data[*].follower_count,headline,avatar_url,url_token,is_following"
+        ) { data in
+            data.compactMap(ZhihuAuthorRecord.init(json:)).map { record in
+                var author = ZhihuAuthorSummary()
+                author.id = record.id
+                author.name = record.name
+                author.headline = record.headline.isEmpty
+                    ? nil : record.headline
+                author.avatarURL = record.avatarURL
+                author.profileKey = record.profileKey
+                author.badgeText = record.badgeText
+                return author
+            }
+        }
+    }
+
+    func sendDirectMessage(receiverID: String, text: String) async throws {
+        await primeIfNeeded()
+        guard ZhihuAccountStore.shared.isLoggedIn else {
+            throw ZhihuError.notLoggedIn
+        }
+        let receiver = receiverID.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !receiver.isEmpty, !content.isEmpty else {
+            throw ZhihuError.unsupported("私信接收者或内容为空")
+        }
+        do {
+            try await ZhihuAPI.sendDirectMessage(
+                receiverID: receiver, text: content)
+        } catch { throw Self.mapError(error) }
     }
 
     // MARK: 映射

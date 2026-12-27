@@ -66,6 +66,7 @@ protocol TiebaAPIService: Sendable {
         postID: UInt64,
         favorited: Bool
     ) async throws
+    func signForum(account: Account, forumName: String) async throws -> String
     func setPostLiked(
         account: Account,
         threadID: Int64,
@@ -73,9 +74,20 @@ protocol TiebaAPIService: Sendable {
         objectType: TiebaLikeObjectType,
         liked: Bool
     ) async throws
+    /// batch59（反馈8）：拉黑/取消拉黑用户（防御式多候选）。
+    func setUserBlocked(
+        account: Account,
+        portrait: String?,
+        userID: Int64,
+        name: String,
+        blocked: Bool
+    ) async throws
 }
 
 extension TiebaAPIService {
+    func signForum(account: Account, forumName: String) async throws -> String {
+        throw UserProfileMutationError.unsupportedByService
+    }
     func accountThreadFavorites(account: Account, page: Int) async throws -> AccountThreadFavoritesPage {
         throw UserProfileMutationError.unsupportedByService
     }
@@ -85,6 +97,16 @@ extension TiebaAPIService {
         threadID: Int64,
         postID: UInt64,
         favorited: Bool
+    ) async throws {
+        throw UserProfileMutationError.unsupportedByService
+    }
+
+    func setUserBlocked(
+        account: Account,
+        portrait: String?,
+        userID: Int64,
+        name: String,
+        blocked: Bool
     ) async throws {
         throw UserProfileMutationError.unsupportedByService
     }

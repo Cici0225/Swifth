@@ -1,6 +1,6 @@
 # AGENTS.md — Swifth 项目宪法
 
-对照 `Cici0225/Swift` 重写的新仓。Bundle ID `com.cici0225.swifth`，
+对照 `Cici0225/Swift` 重写的新仓。Bundle ID `come.swifth.com`，
 iOS 26 起，全 target Swift 6 语言模式，构建真相源 `project.yml`。
 
 ## 终局与边界

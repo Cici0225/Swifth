@@ -35,6 +35,10 @@ public protocol TiebaCoreService: Sendable {
     func subposts(threadID: Int64, forumID: Int64?, postID: Int64, cursor: String?) async throws -> TiebaPage<TiebaPost>
 
     func searchThreads(keyword: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary>
+    /// batch59 补充14：吧内限定搜索（Core searchThreads
+    /// 的 fname 参数真限定到该吧，供话题主页下拉搜索
+    /// 补拉；全站 searchThreads 不冒充吧内结果）。
+    func searchThreads(keyword: String, forumName: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary>
 
     // 写操作仅用户点击触发；无接口如实抛 unsupported，不编造。
     /// firstPostID 为主楼 id（summary.firstPostID / firstPost.id）；
@@ -44,4 +48,77 @@ public protocol TiebaCoreService: Sendable {
     func setThreadLiked(threadID: Int64, firstPostID: Int64, liked: Bool) async throws
     func setThreadCollected(threadID: Int64, firstPostID: Int64, collected: Bool) async throws
     func setFollowingAuthor(portrait: String, following: Bool) async throws
+    /// batch31（阶段1）：一键签到单吧，返回服务端结果文案。
+    func signForum(name: String) async throws -> String
+    /// batch32：官方热议话题榜（搜索热榜/话题贴吧段）。
+    func hotTopics() async throws -> [TiebaHotTopic]
+    /// batch33：吧关注态查询/关注/取关（Core 已有
+    /// forumMembership/setForumFollowed，此前未暴露到
+    /// 服务层，UI 无关注功能）。
+    func forumFollowed(forumID: Int64, forumName: String) async throws -> Bool
+    func setForumFollowed(forumID: Int64, forumName: String,
+                          followed: Bool) async throws -> Bool
+    /// batch37：作者资料/发布/联系人（Core userProfile/
+    /// userThreads/userRelationships 已有，此前未暴露）。
+    func authorProfile(userID: Int64, name: String,
+                       portrait: String?) async throws -> TiebaAuthorProfile
+    func authorThreads(userID: Int64, cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary>
+    func contacts(userID: Int64, followers: Bool, cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary>
+    /// batch59（反馈7）：账号收藏列表（Core 已有
+    /// accountThreadFavorites，此前未暴露到服务层）。
+    func accountFavorites(cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary>
+    /// batch59（反馈8）：拉黑/取消拉黑用户（防御式多
+    /// 候选端点，全部失败如实抛错、本地屏蔽仍生效）。
+    func setAuthorBlocked(portrait: String?, userID: Int64,
+                          name: String, blocked: Bool) async throws
+    /// batch59（反馈8）：平台拉黑列表。无已确认端点时
+    /// 抛 unsupported，「我的屏蔽」如实标注拉不到。
+    func blockedAuthors(cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary>
+}
+
+public extension TiebaCoreService {
+    func searchThreads(keyword: String, forumName: String, cursor: String?) async throws -> TiebaPage<TiebaThreadSummary> {
+        throw TiebaError.unsupported("贴吧吧内搜索接口未接入")
+    }
+    func signForum(name: String) async throws -> String {
+        throw TiebaError.unsupported("签到接口未接入")
+    }
+    func hotTopics() async throws -> [TiebaHotTopic] {
+        throw TiebaError.unsupported("贴吧热议话题接口未接入")
+    }
+    func forumFollowed(forumID: Int64, forumName: String) async throws -> Bool {
+        throw TiebaError.unsupported("贴吧关注接口未接入")
+    }
+    func setForumFollowed(forumID: Int64, forumName: String,
+                          followed: Bool) async throws -> Bool {
+        throw TiebaError.unsupported("贴吧关注接口未接入")
+    }
+    func authorProfile(userID: Int64, name: String,
+                       portrait: String?) async throws -> TiebaAuthorProfile {
+        throw TiebaError.unsupported("贴吧作者资料接口未接入")
+    }
+    func authorThreads(userID: Int64, cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        throw TiebaError.unsupported("贴吧作者发布接口未接入")
+    }
+    func contacts(userID: Int64, followers: Bool, cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary> {
+        throw TiebaError.unsupported("贴吧联系人列表接口未接入")
+    }
+    func accountFavorites(cursor: String?)
+        async throws -> TiebaPage<TiebaThreadSummary> {
+        throw TiebaError.unsupported("贴吧收藏列表接口未接入")
+    }
+    func setAuthorBlocked(portrait: String?, userID: Int64,
+                          name: String, blocked: Bool) async throws {
+        throw TiebaError.unsupported("贴吧拉黑接口未接入")
+    }
+    func blockedAuthors(cursor: String?)
+        async throws -> TiebaPage<TiebaAuthorSummary> {
+        throw TiebaError.unsupported("贴吧拉黑列表接口未接入")
+    }
 }

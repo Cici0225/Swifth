@@ -9,6 +9,32 @@ final class XQuote: Sendable {
     init(_ post: XPost) { self.post = post }
 }
 
+/// batch47（反馈2）：X 长文 Article 解析结果。
+struct XArticleBlockData: Sendable, Hashable {
+    var text: String? = nil
+    var imageURL: String? = nil
+    var imageWidth: Int? = nil
+    var imageHeight: Int? = nil
+}
+
+struct XArticleData: Sendable, Hashable {
+    var articleID: String? = nil
+    var title: String? = nil
+    var summary: String? = nil
+    var coverURL: String? = nil
+    var coverWidth: Int? = nil
+    var coverHeight: Int? = nil
+    var url: String? = nil
+    var blocks: [XArticleBlockData] = []
+    /// batch49（反馈1）：全文是否完整。plain_text
+    /// 到达或 blocks 明显长于预览摘要才算完整；
+    /// 只有截断预览时详情再拉全文，不拿预览冒充。
+    var fullTextComplete = false
+    var textLength: Int {
+        blocks.compactMap(\.text).reduce(0) { $0 + $1.count }
+    }
+}
+
 struct XPost: Sendable, Identifiable {
     var id: String
     let author: String
@@ -32,6 +58,18 @@ struct XPost: Sendable, Identifiable {
     var pinned = false
     var profileUser: XProfileUser { XProfileUser(id: authorID, handle: handle, name: author, avatar: avatar) }
     var sensitive = false
+    /// batch33（反馈6）：entities.hashtags 权威标签
+    /// （含 # 前缀），此前只靠正文正则猜，日文假名等
+    /// 非中英标签全漏，X 页看不到标签。
+    var hashtags: [String] = []
+    /// batch42（反馈9）：Space 卡（card audiospace 或
+    /// entities /i/spaces/ 链接），此前整卡未解析、
+    /// 信息流只剩链接文本无播放入口。
+    var spaceID: String? = nil
+    var spaceTitle: String? = nil
+    var spaceState: String? = nil
+    /// batch47（反馈2）：X 文章卡，此前整卡未解析。
+    var article: XArticleData? = nil
     var media: [MixedMedia] {
         if !attachments.isEmpty { return attachments }
         return pictures.map(MixedMedia.pic)
@@ -88,6 +126,333 @@ func parseXConversation(_ json: JSON, focalID: String, previousCursor: String? =
             }, nextCursor: page.nextCursor), ancestors: Array(ancestors.reversed()))
 }
 
+/// entities.hashtags[].text -> ["#tag", ...] 去重保序。
+func parseXHashtags(_ entities: JSON?) -> [String] {
+    var seen: Set<String> = []
+    // batch34（反馈2）：entities 形状多路兜底——hashtags
+    // 条目键名 text/tag/name 都有见过，cashtags 同收；
+    // 只认 text 时整帖标签丢光且无日志可查。
+    let items = (entities?["hashtags"]?.objects ?? [])
+        + (entities?["cashtags"]?.objects ?? [])
+    return items.compactMap { item in
+        guard let text = item["text"]?.string
+                ?? item["tag"]?.string
+                ?? item["name"]?.string,
+              !text.isEmpty else { return nil }
+        let tag = text.hasPrefix("#") ? text : "#\(text)"
+        return seen.insert(tag.lowercased()).inserted ? tag : nil
+    }
+}
+
+/// batch34：note entity_set 与 legacy entities 两路合并
+/// （此前 note 存在就只读 note，legacy 标签被丢）。
+func parseXHashtags(note: JSON?, legacy: JSON) -> [String] {
+    var seen: Set<String> = []
+    return (parseXHashtags(note?["entity_set"])
+        + parseXHashtags(legacy["entities"])).filter {
+        seen.insert($0.lowercased()).inserted
+    }
+}
+
+/// batch42（反馈9）：Space 卡多路解析——card.legacy
+/// binding_values（audiospace 卡，key/value.string_value）
+/// 与 entities.urls expanded_url 的 /i/spaces/<id>
+/// 互为兜底；标题取 binding title，状态取 state。
+func parseXSpace(root: JSON, legacy: JSON)
+    -> (id: String?, title: String?, state: String?)
+{
+    var bindings: [String: String] = [:]
+    let card = root["card"]?["legacy"] ?? legacy["card"]
+    for item in card?["binding_values"]?.objects ?? [] {
+        if let key = item["key"]?.string,
+           let value = item["value"]?["string_value"]?.string
+               ?? item["value"]?["string"]?.string {
+            bindings[key] = value
+        }
+    }
+    func spaceID(from text: String?) -> String? {
+        guard let text,
+              let range = text.range(
+                of: #"/i/spaces/([A-Za-z0-9]{8,20})"#,
+                options: .regularExpression)
+        else { return nil }
+        return String(text[range].split(separator: "/").last ?? "")
+    }
+    var id = spaceID(from: card?["url"]?.string)
+        ?? bindings["audiospace_id"]
+        ?? bindings["space_id"]
+        ?? bindings["id"].flatMap { value in
+            value.range(of: "^[A-Za-z0-9]{8,20}$",
+                        options: .regularExpression) != nil
+                && (card?["name"]?.string?
+                    .contains("audiospace") == true)
+                ? value : nil
+        }
+    if id == nil {
+        for entity in legacy["entities"]?["urls"]?.objects ?? [] {
+            if let found = spaceID(from: entity["expanded_url"]?.string)
+                ?? spaceID(from: entity["url"]?.string) {
+                id = found
+                break
+            }
+        }
+    }
+    guard let id, !id.isEmpty else { return (nil, nil, nil) }
+    return (id,
+            bindings["title"] ?? bindings["audiospace_title"],
+            bindings["state"] ?? bindings["audiospace_state"])
+}
+
+/// batch47（反馈2）+batch49（反馈1）：X 长文
+/// Article 多路解析——GraphQL article.article_results
+/// .result 为主，card/链接兜底。batch49 补读
+/// plain_text/plainText/full_text 全文字段（此前
+/// 只读 preview_text 预览+部分 blocks，送译原文
+/// 本身截断，译文停在半句话），兼容 content_state
+/// 下划线字段 entity_map/entity_ranges/
+/// inline_style_ranges/media_items 与 entity 数组
+/// {key,value} 形状；plain_text 与 blocks 取更
+/// 完整者建正文块。拿不到全文只回标题摘要封面
+/// 链接并标 fullTextComplete=false，详情再拉。
+func parseXArticle(root: JSON, legacy: JSON) -> XArticleData? {
+    let candidates: [JSON?] = [
+        root["article"]?["article_results"]?["result"],
+        root["article"]?["result"],
+        root["article"],
+        legacy["article"]?["article_results"]?["result"],
+        legacy["article"],
+    ]
+    let article = candidates.compactMap { $0 }.first {
+        $0["title"]?.string != nil
+            || $0["preview_text"]?.string != nil
+            || $0["plain_text"]?.string != nil
+            || $0["plainText"]?.string != nil
+            || $0["full_text"]?.string != nil
+            || $0["content_state"] != nil
+            || $0["cover_media"] != nil
+    }
+    // card 兜底（article 卡 binding_values）。
+    var bindings: [String: String] = [:]
+    var bindingImages: [String: String] = [:]
+    let card = root["card"]?["legacy"] ?? legacy["card"]
+    for item in card?["binding_values"]?.objects ?? [] {
+        guard let key = item["key"]?.string else { continue }
+        if let value = item["value"]?["string_value"]?.string
+            ?? item["value"]?["string"]?.string {
+            bindings[key] = value
+        }
+        if let image = item["value"]?["image_value"]?["url"]?.url
+            ?? item["value"]?["image"]?["url"]?.url {
+            bindingImages[key] = image
+        }
+    }
+    let cardIsArticle = (card?["name"]?.string?
+        .lowercased().contains("article") == true)
+    func articleID(from text: String?) -> String? {
+        guard let text,
+              let range = text.range(
+                of: #"/(?:i/)?article/([A-Za-z0-9]+)"#,
+                options: .regularExpression)
+        else { return nil }
+        return String(text[range].split(separator: "/").last ?? "")
+    }
+    var id = article?["rest_id"]?.string
+        ?? article?["id"]?.string
+        ?? articleID(from: card?["url"]?.string)
+        ?? bindings["article_id"]
+    if id == nil {
+        for entity in legacy["entities"]?["urls"]?.objects ?? [] {
+            if let found = articleID(
+                from: entity["expanded_url"]?.string)
+                ?? articleID(from: entity["url"]?.string) {
+                id = found
+                break
+            }
+        }
+    }
+    guard article != nil || cardIsArticle || id != nil
+    else { return nil }
+    let title = article?["title"]?.string
+        ?? (cardIsArticle ? bindings["title"] : nil)
+    let summary = article?["preview_text"]?.string
+        ?? article?["summary"]?.string
+        ?? article?["description"]?.string
+        ?? (cardIsArticle
+            ? bindings["description"] ?? bindings["preview_text"]
+            : nil)
+    let coverInfo = article?["cover_media"]?["media_info"]
+        ?? article?["cover_media"]
+    let cover = coverInfo?["original_img_url"]?.url
+        ?? coverInfo?["media_url_https"]?.url
+        ?? article?["cover_media_url"]?.url
+        ?? bindingImages["thumbnail_image_original"]
+        ?? bindingImages["thumbnail_image"]
+        ?? bindingImages["cover_image"]
+    // 全文：content_state DraftJS blocks + entityMap
+    // 图片实体；媒体 id→图 URL 递归收集兜底。
+    var blocks: [XArticleBlockData] = []
+    if let content = article?["content_state"]
+        ?? article?["content"] {
+        var mediaByID: [String: (String, Int?, Int?)] = [:]
+        func collect(_ value: JSON?) {
+            guard let value else { return }
+            if let object = value.object {
+                let info = object["media_info"] ?? value
+                if let url = info["original_img_url"]?.url
+                    ?? info["media_url_https"]?.url {
+                    let key = object["media_id"]?.string
+                        ?? object["id"]?.string
+                        ?? object["media_key"]?.string
+                    if let key {
+                        mediaByID[key] = (
+                            url,
+                            info["original_img_width"]?.int
+                                .map(Int.init(clamping:)),
+                            info["original_img_height"]?.int
+                                .map(Int.init(clamping:)))
+                    }
+                }
+                for child in object.values { collect(child) }
+            } else if let array = value.array {
+                for child in array { collect(child) }
+            }
+        }
+        collect(article)
+        let entityMap = content["entityMap"]
+            ?? content["entity_map"]
+        func entity(_ key: JSON?) -> JSON? {
+            guard let key else { return nil }
+            if let map = entityMap?.object {
+                if let k = key.string, let hit = map[k] {
+                    return hit
+                }
+                if let i = key.int, let hit = map[String(i)] {
+                    return hit
+                }
+            }
+            if let array = entityMap?.array {
+                // batch49：entity_map 数组形为
+                // [{key:0,value:{...}}]，按 key 匹配
+                // 并解 value；旧形直接下标。
+                if let i = key.int,
+                   let hit = array.first(where: {
+                       $0["key"]?.int == i
+                   }) {
+                    return hit["value"] ?? hit
+                }
+                if let k = key.string,
+                   let hit = array.first(where: {
+                       $0["key"]?.string == k
+                   }) {
+                    return hit["value"] ?? hit
+                }
+                if let i = key.int, i >= 0, i < array.count {
+                    let hit = array[Int(i)]
+                    return hit["value"] ?? hit
+                }
+            }
+            return nil
+        }
+        for block in content["blocks"]?.objects ?? [] {
+            let text = block["text"]?.rawString?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var image: (String, Int?, Int?)?
+            for range in (block["entityRanges"]
+                ?? block["entity_ranges"])?.objects ?? [] {
+                guard let ent = entity(range["key"]) else {
+                    continue
+                }
+                let data = ent["data"] ?? ent
+                let items = data["mediaItems"]?.objects
+                    ?? data["media_items"]?.objects ?? [data]
+                for item in items {
+                    let info = item["media_info"] ?? item
+                    if let url = info["original_img_url"]?.url
+                        ?? info["media_url_https"]?.url
+                        ?? item["url"]?.url {
+                        image = (
+                            url,
+                            info["original_img_width"]?.int
+                                .map(Int.init(clamping:)),
+                            info["original_img_height"]?.int
+                                .map(Int.init(clamping:)))
+                        break
+                    }
+                    let mediaID = item["mediaId"]?.string
+                        ?? item["media_id"]?.string
+                        ?? item["id"]?.string
+                    if let mediaID, let hit = mediaByID[mediaID] {
+                        image = hit
+                        break
+                    }
+                }
+                if image != nil { break }
+            }
+            if let image {
+                blocks.append(XArticleBlockData(
+                    imageURL: image.0,
+                    imageWidth: image.1,
+                    imageHeight: image.2))
+            }
+            if let text, !text.isEmpty, text != " " {
+                blocks.append(XArticleBlockData(text: text))
+            }
+        }
+    }
+    // batch49（反馈1）：plain_text 全文与 blocks
+    // 取更完整者。plain 更长时按段落建文字块，
+    // blocks 里的图片块保留（详情置顶图抽取，
+    // 位置不编造）；blocks 更完整时用 blocks。
+    let plainText = article?["plain_text"]?.rawString
+        ?? article?["plainText"]?.rawString
+        ?? article?["full_text"]?.rawString
+        ?? article?["fullText"]?.rawString
+    let blocksTextLength = blocks.compactMap(\.text)
+        .reduce(0) { $0 + $1.count }
+    var fullTextComplete = false
+    if let plainText,
+       plainText.trimmingCharacters(
+           in: .whitespacesAndNewlines).count
+           > blocksTextLength {
+        let paragraphs = plainText
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(
+                in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !paragraphs.isEmpty {
+            let images = blocks.filter {
+                $0.imageURL != nil
+            }
+            blocks = paragraphs.map {
+                XArticleBlockData(text: $0)
+            } + images
+            fullTextComplete = true
+        }
+    }
+    if !fullTextComplete {
+        // 无 plain_text 时：blocks 明显长于预览摘要
+        // 才认完整；与摘要同长/更短多半是截断预览，
+        // 标不完整让详情再拉全文。
+        let summaryLength = summary?.count ?? 0
+        fullTextComplete = blocksTextLength > 0
+            && (summaryLength == 0
+                || blocksTextLength > summaryLength * 3 / 2)
+    }
+    guard title != nil || summary != nil || id != nil
+            || !blocks.isEmpty else { return nil }
+    return XArticleData(
+        articleID: id, title: title, summary: summary,
+        coverURL: cover,
+        coverWidth: coverInfo?["original_img_width"]?.int
+            .map(Int.init(clamping:)),
+        coverHeight: coverInfo?["original_img_height"]?.int
+            .map(Int.init(clamping:)),
+        url: id.map { "https://x.com/i/article/\($0)" }
+            ?? card?["url"]?.url,
+        blocks: blocks,
+        fullTextComplete: fullTextComplete)
+}
+
 func parseXPost(_ value: JSON?, promoted: Bool = false, depth: Int = 0) -> XPost? {
     guard depth < 4, let root = value?["tweet"] ?? value,
         let id = root["rest_id"]?.string, let legacy = root["legacy"]
@@ -115,6 +480,7 @@ func parseXPost(_ value: JSON?, promoted: Bool = false, depth: Int = 0) -> XPost
     let pictures = media.compactMap { if case .pic(let pic) = $0 { pic } else { nil } }
     let video = media.compactMap { if case .video(let video) = $0 { video } else { nil } }.first
     let quote = parseXPost(root["quoted_status_result"]?["result"], depth: depth + 1)
+    let space = parseXSpace(root: root, legacy: legacy)
     return XPost(
         id: id, author: author, handle: handle,
         avatar: user?["avatar"]?["image_url"]?.url
@@ -137,7 +503,11 @@ func parseXPost(_ value: JSON?, promoted: Bool = false, depth: Int = 0) -> XPost
                 ["adult_content", "graphic_violence", "other"].contains {
                     media["sensitive_media_warning"]?[$0]?.bool == true
                 }
-            })
+            },
+        hashtags: parseXHashtags(note: note, legacy: legacy),
+        spaceID: space.id, spaceTitle: space.title,
+        spaceState: space.state,
+        article: parseXArticle(root: root, legacy: legacy))
 }
 
 /// Hide only reply addressing and attachments that have another native presentation.
@@ -204,6 +574,46 @@ func parseXTimeline(_ json: JSON, previousCursor: String? = nil) throws -> Paged
         throw WeiboCoreError.api("X 信息流格式已变化，请稍后更新应用")
     }
     return parseXEntries(instructions, previousCursor: previousCursor)
+}
+
+/// batch42（反馈8）：SearchTimeline 解析。多路径
+/// 兜底（search_by_raw_query 层级改版时不整页报
+/// 无法识别），instructions 交 parseXEntries。
+func parseXSearchTimeline(_ json: JSON,
+                          previousCursor: String? = nil) throws -> Paged<XPost> {
+    let candidates: [JSON?] = [
+        json["data"]?["search_by_raw_query"]?["search_timeline"]?["timeline"]?["instructions"],
+        json["data"]?["search_by_raw_query"]?["search_timeline"]?["instructions"],
+        json["data"]?["search_timeline"]?["timeline"]?["instructions"],
+    ]
+    for candidate in candidates {
+        if let instructions = candidate?.array {
+            return parseXEntries(instructions,
+                                 previousCursor: previousCursor)
+        }
+    }
+    throw WeiboCoreError.api("X 搜索格式已变化，请稍后更新应用")
+}
+
+/// batch59（反馈7）：Bookmarks 收藏时间线解析。多路径
+/// 兜底（bookmark_timeline_v2 / bookmark_timeline 层级
+/// 改版时不整页报无法识别），instructions 交
+/// parseXEntries；结构对不上如实抛错，不冒充空收藏。
+func parseXBookmarks(_ json: JSON,
+                     previousCursor: String? = nil) throws -> Paged<XPost> {
+    let candidates: [JSON?] = [
+        json["data"]?["bookmark_timeline_v2"]?["timeline"]?["instructions"],
+        json["data"]?["bookmark_timeline"]?["timeline"]?["instructions"],
+        json["data"]?["bookmark_timeline_v2"]?["instructions"],
+        json["data"]?["bookmark_timeline"]?["instructions"],
+    ]
+    for candidate in candidates {
+        if let instructions = candidate?.array {
+            return parseXEntries(instructions,
+                                 previousCursor: previousCursor)
+        }
+    }
+    throw WeiboCoreError.api("X 收藏格式已变化，请稍后更新应用")
 }
 
 func parseXEntries(_ instructions: [JSON], previousCursor: String?) -> Paged<XPost> {
@@ -299,13 +709,40 @@ final class XWebAPI: Sendable {
         guard !(cookies["auth_token"] ?? "").isEmpty, !(cookies["ct0"] ?? "").isEmpty else {
             throw WeiboCoreError.sessionExpired
         }
-        let home = try await get(URL(string: "https://x.com/home")!, cookies: &cookies, api: false)
-        let pattern = #""user_id"\s*:\s*"(\d+)""#
-        let regex = try NSRegularExpression(pattern: pattern)
-        guard let match = regex.firstMatch(in: home, range: NSRange(home.startIndex..., in: home)),
-            let range = Range(match.range(at: 1), in: home)
-        else { throw WeiboCoreError.api("尚未确认 X 登录，请完成网页登录后重试") }
-        let uid = String(home[range])
+        // batch19（真机反馈4）：已登录却校验失败。旧判定只认
+        // x.com/home HTML 里 "user_id":"<uid>" 一种写法，页面
+        // 改版/转义后认不出。uid 来源放宽三路，任一命中后仍
+        // 走下方 UserByRestId 服务端比对，不凭 Cookie 假成功：
+        // 1) twid Cookie（u%3D<uid> / u=<uid>，登录后必下发）；
+        // 2) home HTML 多种 user_id 写法（转义引号/数字值）；
+        // 3) REST account/settings 拿 screen_name 再
+        //    UserByScreenName 换 rest_id。
+        var uid = Self.uidFromTwidCookie(cookies["twid"])
+        if uid == nil,
+            let home = try? await get(
+                URL(string: "https://x.com/home")!, cookies: &cookies, api: false)
+        {
+            uid = Self.uidFromHomeHTML(home)
+            // home 响应可能新下发 twid，再认一次。
+            if uid == nil { uid = Self.uidFromTwidCookie(cookies["twid"]) }
+        }
+        if uid == nil,
+            let settings = try? await rest(
+                "account/settings", fields: [], cookies: &cookies),
+            let screenName = settings["screen_name"]?.string,
+            !screenName.isEmpty,
+            let data = try? await query(
+                "UserByScreenName",
+                variables: .object([
+                    "screen_name": .string(screenName),
+                    "withSafetyModeUserFields": .bool(true),
+                ]), cookies: &cookies)
+        {
+            uid = data["data"]?["user"]?["result"]?["rest_id"]?.string
+        }
+        guard let uid, !uid.isEmpty else {
+            throw WeiboCoreError.api("尚未确认 X 登录，请完成网页登录后重试")
+        }
         let data = try await query(
             "UserByRestId",
             variables: .object(["userId": .string(uid), "withSafetyModeUserFields": .bool(true)]),
@@ -317,6 +754,27 @@ final class XWebAPI: Sendable {
             ?? user?["legacy"]?["screen_name"]?.string
         return StoredSession(
             account: Account(uid: uid, screenName: name), cookies: ["x.com": cookies])
+    }
+
+    /// twid Cookie 形如 u%3D123456 或 u=123456。
+    private static func uidFromTwidCookie(_ twid: String?) -> String? {
+        guard let twid, !twid.isEmpty else { return nil }
+        let decoded = twid.removingPercentEncoding ?? twid
+        guard decoded.hasPrefix("u=") else { return nil }
+        let uid = String(decoded.dropFirst(2))
+        return !uid.isEmpty && uid.allSatisfy(\.isNumber) ? uid : nil
+    }
+
+    /// home HTML 内嵌 JSON 的 user_id 多种写法：
+    /// "user_id":"123" / \"user_id\":\"123\" / "user_id":123。
+    private static func uidFromHomeHTML(_ home: String) -> String? {
+        let pattern = #"\\?"user_id\\?"\s*:\s*\\?"?(\d+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+            let match = regex.firstMatch(
+                in: home, range: NSRange(home.startIndex..., in: home)),
+            let range = Range(match.range(at: 1), in: home)
+        else { return nil }
+        return String(home[range])
     }
     /// 首页时间线：forYou=false 关注（HomeLatestTimeline，
     /// chronological），forYou=true 为你（HomeTimeline，包 B）。
@@ -516,6 +974,7 @@ final class XWebAPI: Sendable {
 
     func conversation(
         _ stored: StoredSession, id: String, cursor: String?,
+        fetchArticleFullText: Bool = true,
         onCookies: (@Sendable (Cookies) async -> Void)? = nil
     ) async throws -> XConversation {
         try await withSession(stored, onCookies: onCookies) { cookies in
@@ -528,29 +987,295 @@ final class XWebAPI: Sendable {
                 "withVoice": .bool(true),
             ]
             if let cursor { variables["cursor"] = .string(cursor) }
-            return try parseXConversation(
+            var convo = try parseXConversation(
                 await query("TweetDetail", variables: .object(variables), cookies: &cookies),
                 focalID: id,
+                previousCursor: cursor)
+            // batch49（反馈1）：文章帖全文不完整
+            // （只有截断预览）时再拉全文合并，
+            // 详情/翻译拿到真全文；补拉失败保留
+            // 预览如实显示，不拖垮详情。
+            if fetchArticleFullText,
+               var focal = convo.post,
+               let article = focal.article,
+               !article.fullTextComplete,
+               let fuller = await fetchFullArticle(
+                   tweetID: id, articleID: article.articleID,
+                   cookies: &cookies),
+               fuller.textLength > article.textLength {
+                focal.article = fuller
+                convo = XConversation(
+                    post: focal, replies: convo.replies,
+                    ancestors: convo.ancestors)
+            }
+            return convo
+        }
+    }
+
+    /// batch49（反馈1）：文章全文补拉多路兜底——
+    /// TweetResultByRestId 按 wrapper tweet 拉
+    /// （article.article_results.result 含
+    /// plain_text/content_state），仍不完整再按
+    /// article id 试 ArticleEntityResultByRestId。
+    /// operation 不在打包规格时 query() 自愈拉
+    /// placeholder 补规格（同 SearchTimeline）。
+    /// 任一路失败返回 nil，不编造全文。
+    private func fetchFullArticle(
+        tweetID: String, articleID: String?,
+        cookies: inout [String: String]
+    ) async -> XArticleData? {
+        var best: XArticleData?
+        func consider(_ candidate: XArticleData?) {
+            guard let candidate else { return }
+            if best == nil
+                || candidate.textLength > best!.textLength {
+                best = candidate
+            }
+        }
+        if let json = try? await query(
+            "TweetResultByRestId",
+            variables: .object([
+                "tweetId": .string(tweetID),
+                "withCommunity": .bool(false),
+                "includePromotedContent": .bool(false),
+                "withVoice": .bool(false),
+            ]), cookies: &cookies) {
+            let result = json["data"]?["tweetResult"]?["result"]
+                ?? json["data"]?["tweet_result"]?["result"]
+            if let post = parseXPost(result) {
+                consider(post.article)
+            }
+            consider(Self.findArticle(in: json))
+        }
+        if best?.fullTextComplete != true,
+           let articleID, !articleID.isEmpty {
+            for variables: [String: JSON] in [
+                ["articleEntityId": .string(articleID)],
+                ["articleId": .string(articleID)],
+            ] {
+                guard let json = try? await query(
+                    "ArticleEntityResultByRestId",
+                    variables: .object(variables),
+                    cookies: &cookies) else { continue }
+                consider(Self.findArticle(in: json))
+                if best?.fullTextComplete == true { break }
+            }
+        }
+        return best
+    }
+
+    /// 在任意响应里递归找文章对象（含 plain_text/
+    /// content_state/title+preview_text），交给
+    /// parseXArticle 同口径解析。
+    private static func findArticle(in json: JSON)
+        -> XArticleData?
+    {
+        var best: XArticleData?
+        func walk(_ value: JSON, depth: Int) {
+            guard depth < 12 else { return }
+            if let object = value.object {
+                let looksArticle =
+                    object["plain_text"] != nil
+                    || object["plainText"] != nil
+                    || object["full_text"] != nil
+                    || object["content_state"] != nil
+                    || (object["title"] != nil
+                        && object["preview_text"] != nil)
+                if looksArticle,
+                   let parsed = parseXArticle(
+                       root: .object(["article": value]),
+                       legacy: .object([:])),
+                   best == nil
+                    || parsed.textLength > best!.textLength {
+                    best = parsed
+                }
+                for child in object.values {
+                    walk(child, depth: depth + 1)
+                }
+            } else if let array = value.array {
+                for child in array {
+                    walk(child, depth: depth + 1)
+                }
+            }
+        }
+        walk(json, depth: 0)
+        return best
+    }
+
+    /// batch42（反馈8）：X 搜索失败「无法识别内容」根因——
+    /// 旧走 1.1 REST search/tweets，该端点已被 X 关闭/
+    /// 返回非 JSON，rest() 解析失败统一报无法识别。
+    /// 改 GraphQL SearchTimeline（与信息流同通道）：
+    /// queryId/features 内嵌 x-web.json 兜底，404/422
+    /// 经 query() 自愈拉 placeholder.json 更新重试；
+    /// 结果 data.search_by_raw_query.search_timeline
+    /// .timeline.instructions 复用 parseXEntries 解析
+    /// （含游标/去重/过滤推广）。
+    func search(
+        _ stored: StoredSession, query rawQuery: String, cursor: String?,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> Paged<XPost> {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            var variables: [String: JSON] = [
+                "rawQuery": .string(rawQuery), "count": .int(20),
+                "querySource": .string("typed_query"),
+                "product": .string("Latest"),
+            ]
+            if let cursor { variables["cursor"] = .string(cursor) }
+            return try parseXSearchTimeline(
+                await query("SearchTimeline",
+                            variables: .object(variables),
+                            cookies: &cookies, webAPI: true),
                 previousCursor: cursor)
         }
     }
 
-    /// 搜索（统一架构第 7 步）：GraphQL SearchTimeline 的 queryId 不在
-    /// x-web.json 观测配置里，不编造；走与 friendships/show 同一通道的
-    /// 1.1 REST search/tweets（web bearer + 登录 Cookie）。接口若被 X
-    /// 关闭会抛错，壳层如实提示，不影响其它平台混排。
-    func search(
-        _ stored: StoredSession, query: String, cursor: String?,
+    /// batch59（反馈7）：Bookmarks GraphQL 收藏列表。
+    /// operation 不在打包规格时 query() 自愈拉
+    /// placeholder 补 queryId/features（同
+    /// SearchTimeline 先例）；仍失败如实抛错。
+    func bookmarks(
+        _ stored: StoredSession, cursor: String?,
         onCookies: (@Sendable (Cookies) async -> Void)? = nil
     ) async throws -> Paged<XPost> {
         try await withSession(stored, onCookies: onCookies) { cookies in
-            var fields: [(String, String)] = [
-                ("q", query), ("count", "20"), ("tweet_mode", "extended"),
-                ("include_entities", "true"), ("result_type", "recent"),
+            var variables: [String: JSON] = [
+                "count": .int(20),
+                "includePromotedContent": .bool(false),
             ]
-            if let cursor { fields.append(("max_id", cursor)) }
-            let json = try await rest("search/tweets", fields: fields, cookies: &cookies)
-            return parseXLegacySearch(json, previousCursor: cursor)
+            if let cursor { variables["cursor"] = .string(cursor) }
+            return try parseXBookmarks(
+                await query("Bookmarks",
+                            variables: .object(variables),
+                            cookies: &cookies, webAPI: true),
+                previousCursor: cursor)
+        }
+    }
+
+    /// batch59（反馈7）：CreateBookmark/DeleteBookmark
+    /// mutation（variables=tweet_id，成功回
+    /// tweet_bookmark_create/delete == "Done"）；
+    /// 回执对不上如实报未确认，不假成功。
+    func setBookmarked(
+        _ stored: StoredSession, id: String, bookmarked: Bool,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil,
+        isCurrent: @Sendable @escaping () async -> Bool = { true }
+    ) async throws {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let result = try await query(
+                bookmarked ? "CreateBookmark" : "DeleteBookmark",
+                variables: .object(["tweet_id": .string(id)]),
+                cookies: &cookies, write: true, webAPI: true,
+                isCurrent: isCurrent)
+            let ack = result["data"]?[
+                bookmarked ? "tweet_bookmark_create"
+                           : "tweet_bookmark_delete"]?.string
+            guard ack == "Done" else {
+                throw WeiboCoreError.api(Self.writeUncertain)
+            }
+        }
+    }
+
+    /// batch59（反馈8）：平台拉黑列表（1.1 blocks/list，
+    /// 与 blocks/create 同通道）。users[] 为 legacy 用户
+    /// 对象，防御式解析；端点失效/形状变化如实抛错，
+    /// 「我的屏蔽」标注拉不到，不编造名单。
+    func blockedUsers(
+        _ stored: StoredSession, cursor: String?,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> Paged<XUserProfile> {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let json = try await rest(
+                "blocks/list",
+                fields: [
+                    ("cursor", cursor ?? "-1"), ("count", "20"),
+                    ("skip_status", "true"),
+                    ("include_entities", "false"),
+                ],
+                cookies: &cookies)
+            guard let users = json["users"]?.array else {
+                throw WeiboCoreError.api(
+                    "X 拉黑列表格式已变化，请稍后更新应用")
+            }
+            var seen = Set<String>()
+            let profiles: [XUserProfile] = users.compactMap { user in
+                guard let id = user["id_str"]?.string
+                        ?? user["id"]?.string,
+                      let handle = user["screen_name"]?.string,
+                      handle.range(
+                        of: "^[A-Za-z0-9_]{1,15}$",
+                        options: .regularExpression) != nil,
+                      seen.insert(id).inserted
+                else { return nil }
+                return XUserProfile(
+                    user: XProfileUser(
+                        id: id, handle: handle,
+                        name: user["name"]?.string ?? handle,
+                        avatar: user["profile_image_url_https"]?.url),
+                    description: user["description"]?.string,
+                    coverURL: nil, location: nil,
+                    followers: nil, following: nil, posts: nil,
+                    followsYou: false, followed: false,
+                    verified: user["verified"]?.bool == true,
+                    protected: false)
+            }
+            let next = json["next_cursor_str"]?.string
+            return Paged(
+                items: profiles,
+                nextCursor: profiles.isEmpty || next == nil
+                    || next == "0" || next == cursor ? nil : next)
+        }
+    }
+
+    /// batch42（反馈9）：Space 播放流解析。GraphQL
+    /// AudioSpaceById（withReplays）取 metadata.media_key
+    /// 与回放可用性，再 1.1 live_video_stream/status/
+    /// <media_key> 取 source 回放 m3u8（noRedirectPlaybackUrl
+    /// 优先、location 兜底）。已结束且未开回放如实报错，
+    /// 不拿直播流冒充。queryId 内嵌 x-web.json，
+    /// 404/422 经 query() 自愈更新（同 SearchTimeline）。
+    func audioSpacePlaybackURL(
+        _ stored: StoredSession, spaceID: String,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> URL {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let json = try await query(
+                "AudioSpaceById",
+                variables: .object([
+                    "id": .string(spaceID),
+                    "isMetatagsQuery": .bool(false),
+                    "withReplays": .bool(true),
+                    "withListeners": .bool(false),
+                ]),
+                cookies: &cookies)
+            let metadata = json["data"]?["audioSpace"]?["metadata"]
+            guard let metadata else {
+                throw WeiboCoreError.api("该 Space 不存在或当前账号无权查看")
+            }
+            let state = metadata["state"]?.string?.lowercased() ?? ""
+            if ["ended", "complete", "completed"].contains(state),
+               metadata["is_space_available_for_replay"]?.bool != true {
+                throw WeiboCoreError.api("该 Space 已结束且未开启录制回放")
+            }
+            if ["notstarted", "scheduled"].contains(state) {
+                throw WeiboCoreError.api("该 Space 尚未开始")
+            }
+            guard let mediaKey = metadata["media_key"]?.string,
+                  !mediaKey.isEmpty else {
+                throw WeiboCoreError.api("该 Space 没有可播放的回放流")
+            }
+            let stream = try await rest(
+                "live_video_stream/status/\(mediaKey)",
+                fields: [], cookies: &cookies)
+            let source = stream["source"]
+            guard let text = source?["noRedirectPlaybackUrl"]?.string
+                    ?? source?["location"]?.string,
+                  let url = URL(string: text),
+                  url.scheme == "https" || url.scheme == "http"
+            else {
+                throw WeiboCoreError.api("该 Space 回放地址不可用")
+            }
+            return url
         }
     }
 
@@ -609,6 +1334,45 @@ final class XWebAPI: Sendable {
         }
     }
 
+    /// batch37：发私信（网页端 POST /i/api/1.1/dm/new2.json，
+    /// conversation_id 为双方 id 升序拼接，request_id 防重；
+    /// X 正在迁加密 Chat，旧端点若被关如实抛错不假成功）。
+    func sendDirectMessage(
+        _ stored: StoredSession, recipientID: String, text: String,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let own = stored.account.uid
+            guard recipientID != own else {
+                throw WeiboCoreError.api("不能给自己发私信")
+            }
+            let pair = [own, recipientID].sorted {
+                (Int64($0) ?? 0) < (Int64($1) ?? 0)
+            }
+            let payload = JSON.object([
+                "conversation_id": .string(pair.joined(separator: "-")),
+                "recipient_ids": .bool(false),
+                "request_id": .string(UUID().uuidString),
+                "text": .string(text),
+                "cards_platform": .string("Web-12"),
+                "include_cards": .int(1),
+                "include_quote_count": .bool(true),
+                "dm_users": .bool(false),
+            ])
+            let raw = try await get(
+                URL(string: "https://x.com/i/api/1.1/dm/new2.json")!,
+                cookies: &cookies, api: true, body: payload.text)
+            guard let json = JSON.parse(raw) else {
+                throw WeiboCoreError.api(Self.writeUncertain)
+            }
+            let errors = json["errors"]?.objects ?? []
+            if !errors.isEmpty {
+                throw WeiboCoreError.api(
+                    "X 拒绝了私信发送，请在官方网页检查账号状态")
+            }
+        }
+    }
+
     private func withSession<T: Sendable>(
         _ stored: StoredSession, onCookies: (@Sendable (Cookies) async -> Void)?,
         action: (inout [String: String]) async throws -> T
@@ -637,26 +1401,56 @@ final class XWebAPI: Sendable {
     /// 自愈结果持久化，下次启动直接用新值（仍只在失效时再更新）。
     private func query(
         _ operation: String, variables: JSON, cookies: inout [String: String], write: Bool = false,
+        webAPI: Bool = false,
         isCurrent: @Sendable @escaping () async -> Bool = { true }
     ) async throws
         -> JSON
     {
+        // batch42（反馈8）：打包配置缺该 operation 时
+        // 先拉 placeholder 补规格再请求（SearchTimeline
+        // 此前不在观测配置里，旧代码因此绕道死端点）。
+        if effectiveSpec(operation) == nil,
+           let healed = await refreshOperationSpec(operation) {
+            return try await queryOnce(
+                operation, variables: variables, cookies: &cookies,
+                write: write, webAPI: webAPI,
+                isCurrent: isCurrent, specOverride: healed)
+        }
         do {
             return try await queryOnce(
                 operation, variables: variables, cookies: &cookies,
-                write: write, isCurrent: isCurrent)
+                write: write, webAPI: webAPI, isCurrent: isCurrent)
         } catch let error as WeiboCoreError {
-            guard case .api(_, let status) = error, status == 404 || status == 422,
-                let healed = await refreshOperationSpec(operation)
+            guard case .api(_, let status) = error,
+                  status == 404 || status == 422 || status == 500
             else { throw error }
+            // batch44（反馈8）：X 搜索 404——
+            // SearchTimeline 在 api.x.com GET 通道
+            // 已失效，网页端实际走 x.com/i/api/graphql
+            // POST。自愈拉新规格重试；仍 404 时换另一
+            // 通道再试，不直接把 404 抛给用户。
+            if let healed = await refreshOperationSpec(operation) {
+                do {
+                    return try await queryOnce(
+                        operation, variables: variables,
+                        cookies: &cookies, write: write,
+                        webAPI: webAPI, isCurrent: isCurrent,
+                        specOverride: healed)
+                } catch let retryError as WeiboCoreError {
+                    guard case .api(_, let retryStatus) = retryError,
+                          retryStatus == 404 || retryStatus == 422
+                    else { throw retryError }
+                }
+            }
             return try await queryOnce(
                 operation, variables: variables, cookies: &cookies,
-                write: write, isCurrent: isCurrent, specOverride: healed)
+                write: write, webAPI: !webAPI, isCurrent: isCurrent)
         }
     }
 
     private func queryOnce(
         _ operation: String, variables: JSON, cookies: inout [String: String], write: Bool = false,
+        webAPI: Bool = false,
         isCurrent: @Sendable @escaping () async -> Bool = { true },
         specOverride: JSON? = nil
     ) async throws
@@ -665,11 +1459,19 @@ final class XWebAPI: Sendable {
         guard let operationSpec = specOverride ?? effectiveSpec(operation),
             let queryID = operationSpec["queryId"]?.string
         else { throw WeiboCoreError.api("X 接口配置不可用") }
-        var url = URLComponents(string: "https://api.x.com/graphql/\(queryID)/\(operation)")!
+        // batch44（反馈8）：webAPI 走网页端通道
+        // x.com/i/api/graphql POST（SearchTimeline
+        // 实际通道）；其余走 api.x.com GET。
+        var url = URLComponents(string: webAPI
+            ? "https://x.com/i/api/graphql/\(queryID)/\(operation)"
+            : "https://api.x.com/graphql/\(queryID)/\(operation)")!
         var body: String?
-        if write {
+        if write || webAPI {
             var payload: [String: JSON] = ["variables": variables, "queryId": .string(queryID)]
             if let features = operationSpec["features"] { payload["features"] = features }
+            if let toggles = operationSpec["fieldToggles"] {
+                payload["fieldToggles"] = toggles
+            }
             body = JSON.object(payload).text
         } else {
             url.queryItems = [URLQueryItem(name: "variables", value: variables.text)]
@@ -683,7 +1485,8 @@ final class XWebAPI: Sendable {
         guard
             let json = JSON.parse(
                 try await get(
-                    url.url!, cookies: &cookies, api: true, body: body, isCurrent: isCurrent))
+                    url.url!, cookies: &cookies, api: true, body: body,
+                    isWrite: write, isCurrent: isCurrent))
         else { throw WeiboCoreError.api(write ? Self.writeUncertain : "X 返回了无法识别的内容") }
         let errors = json["errors"]?.objects ?? []
         let code = errors.first?["code"]?.int ?? 0
@@ -727,7 +1530,13 @@ final class XWebAPI: Sendable {
             let queryID = entry["queryId"]?.string, !queryID.isEmpty
         else { return nil }
         var merged = effectiveSpec(operation)?.object ?? [:]
-        guard merged["queryId"]?.string != queryID else { return nil }
+        // batch44：queryId 相同但 features 已变也算
+        // 更新（X 收紧 feature 校验时旧 features 会
+        // 500，此前同 id 直接放弃自愈）。
+        let sameID = merged["queryId"]?.string == queryID
+        let sameFeatures = merged["features"]?.text
+            == entry["features"]?.text
+        guard !(sameID && sameFeatures) else { return nil }
         merged["queryId"] = .string(queryID)
         if let features = entry["features"], features.isObject {
             merged["features"] = features
@@ -742,6 +1551,7 @@ final class XWebAPI: Sendable {
 
     private func get(
         _ url: URL, cookies: inout [String: String], api: Bool, body: String? = nil,
+        isWrite: Bool = true,
         isCurrent: @Sendable @escaping () async -> Bool = { true }, contentType: String = "application/json"
     ) async throws -> String {
         guard url.scheme == "https", ["x.com", "api.x.com"].contains(url.host ?? "") else {
@@ -780,7 +1590,7 @@ final class XWebAPI: Sendable {
         do {
             (data, response) = try await session.data(for: request, delegate: NoXRedirects())
         } catch {
-            if body != nil { throw WeiboCoreError.api(Self.writeUncertain) }
+            if body != nil, isWrite { throw WeiboCoreError.api(Self.writeUncertain) }
             throw WeiboCoreError.isCancellation(error) ? WeiboCoreError.cancelled : WeiboCoreError.network
         }
         guard let http = response as? HTTPURLResponse else { throw WeiboCoreError.network }
@@ -808,7 +1618,7 @@ final class XWebAPI: Sendable {
         case 300...399: throw WeiboCoreError.api("请完成 X 官方网页登录后重试")
         default:
             throw WeiboCoreError.api(
-                body != nil && http.statusCode >= 500
+                body != nil && isWrite && http.statusCode >= 500
                     ? Self.writeUncertain : "X 请求失败（\(http.statusCode)）",
                 status: http.statusCode)
         }
@@ -891,7 +1701,9 @@ func parseXLegacyPost(_ value: JSON?, depth: Int = 0) -> XPost? {
                 ["adult_content", "graphic_violence", "other"].contains {
                     entry["sensitive_media_warning"]?[$0]?.bool == true
                 }
-            })
+            },
+        hashtags: parseXHashtags(root["entities"]),
+        article: parseXArticle(root: root, legacy: root))
 }
 
 private final class NoXRedirects: NSObject, URLSessionTaskDelegate, Sendable {

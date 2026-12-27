@@ -48,6 +48,26 @@ struct TiebaProvider: PlatformContentProvider {
         try await service.followedForums()
     }
 
+    func signForum(name: String) async throws -> String {
+        try await service.signForum(name: name)
+    }
+
+    func forumFollowed(forumID: Int64,
+                       forumName: String) async throws -> Bool {
+        try await service.forumFollowed(
+            forumID: forumID, forumName: forumName)
+    }
+
+    func setForumFollowed(forumID: Int64, forumName: String,
+                          followed: Bool) async throws -> Bool {
+        try await service.setForumFollowed(
+            forumID: forumID, forumName: forumName, followed: followed)
+    }
+
+    func hotTopics() async throws -> [TiebaHotTopic] {
+        try await service.hotTopics()
+    }
+
     func detail(postID: UnifiedPostID) async throws -> UnifiedPost {
         guard let threadID = Int64(postID.rawID) else {
             throw UnifiedError.unsupported("帖子 ID 无效")
@@ -109,6 +129,37 @@ struct TiebaProvider: PlatformContentProvider {
         return result
     }
 
+    /// batch59 补充14：吧内限定搜索（话题主页下拉
+    /// 搜索补拉），fname 真限定到该吧，结果同 search
+    /// 过屏蔽规则；不拿全站搜索冒充吧内结果。
+    func searchInForum(keyword: String,
+                       forumName: String) async throws -> FeedPage {
+        let trimmed = keyword.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return FeedPage() }
+        let page = try await service.searchThreads(
+            keyword: trimmed, forumName: forumName, cursor: nil)
+        var result = feedPage(page)
+        result.posts = UnifiedFilterStore.load().apply(to: result.posts)
+        return result
+    }
+
+    /// batch59（反馈6）：本地关注吧最新帖。本地只存吧名
+    /// 无 forumID，先按吧名搜索再只留该吧帖子（搜索结果
+    /// 混入其他吧不冒充吧内流）；无匹配回空，不编造。
+    func topicFeedPage(name: String) async throws -> FeedPage {
+        var page = try await search(query: name)
+        page.posts = page.posts.filter {
+            $0.source?.name == name
+                || $0.topics.contains { $0.name == name }
+        }
+        page.posts.sort {
+            ($0.createdAt ?? .distantPast)
+                > ($1.createdAt ?? .distantPast)
+        }
+        return page
+    }
+
     func account() async -> UnifiedAccount {
         let summary = await service.accountSummary()
         guard summary.isLoggedIn else { return UnifiedAccount(platform: .tieba) }
@@ -151,11 +202,77 @@ struct TiebaProvider: PlatformContentProvider {
         return (threadID, firstPostID)
     }
 
+    /// batch59（反馈7）：账号收藏列表。条目只有摘要
+    /// （标题/吧/作者名），正文点开详情拉全文。
+    func platformFavoritesPage(cursor: String?) async throws -> FeedPage {
+        feedPage(try await service.accountFavorites(cursor: cursor))
+    }
+
+    /// batch59（反馈8）：拉黑/取消拉黑（防御式端点，
+    /// 失败抛错由调用方如实提示，本地屏蔽仍生效）。
+    func setAuthorBlocked(_ author: UnifiedAuthor, routeOwner: String,
+                          blocked: Bool) async throws {
+        try await service.setAuthorBlocked(
+            portrait: author.portrait,
+            userID: Int64(author.id) ?? 0,
+            name: author.name, blocked: blocked)
+    }
+
     func setFollowingAuthor(_ author: UnifiedAuthor, following: Bool) async throws {
         guard let portrait = author.portrait, !portrait.isEmpty else {
             throw UnifiedError.unsupported("贴吧关注需要 portrait")
         }
         try await service.setFollowingAuthor(portrait: portrait, following: following)
+    }
+
+    // batch37：作者资料/发布/联系人真接口；私信贴吧走
+    // IM 长连接协议，无简单网页端点，如实不支持。
+    func authorProfileInfo(author: UnifiedAuthor, routeOwner: String)
+        async -> UnifiedAuthorProfile
+    {
+        guard let userID = Int64(author.id),
+              let p = try? await service.authorProfile(
+                userID: userID, name: author.name,
+                portrait: author.portrait)
+        else {
+            return UnifiedAuthorProfile(
+                author: author, note: "贴吧作者资料加载失败")
+        }
+        return UnifiedAuthorProfile(
+            author: Self.unifiedAuthor(p.author),
+            bio: p.intro.isEmpty ? nil : p.intro,
+            followingCount: p.followingCount,
+            followersCount: p.followerCount,
+            postsCount: p.threadCount,
+            isFollowing: p.isFollowed)
+    }
+
+    func authorFeedPage(author: UnifiedAuthor, routeOwner: String,
+                        cursor: String?) async throws -> FeedPage {
+        guard let userID = Int64(author.id) else {
+            throw UnifiedError.unsupported("缺少贴吧作者标识")
+        }
+        return feedPage(try await service.authorThreads(
+            userID: userID, cursor: cursor))
+    }
+
+    func contacts(author: UnifiedAuthor, routeOwner: String,
+                  kind: UnifiedContactKind, cursor: String?)
+        async throws -> (authors: [UnifiedAuthor], nextCursor: String?)
+    {
+        guard let userID = Int64(author.id) else {
+            throw UnifiedError.unsupported("缺少贴吧作者标识")
+        }
+        let page = try await service.contacts(
+            userID: userID, followers: kind == .followers,
+            cursor: cursor)
+        return (page.items.map(Self.unifiedAuthor), page.nextCursor)
+    }
+
+    func sendDirectMessage(author: UnifiedAuthor, routeOwner: String,
+                           text: String) async throws {
+        throw UnifiedError.unsupported(
+            "贴吧私信走 IM 长连接协议，暂无可用网页端点，不能发送；草稿可存本机")
     }
 
     // MARK: - 映射（唯一落点，禁止页面自拼）
@@ -174,7 +291,15 @@ struct TiebaProvider: PlatformContentProvider {
             createdAt: thread.createdAt,
             title: thread.title,
             body: RichText(parsing: thread.excerpt),
-            media: thread.imageURLs.map { UnifiedMedia(url: $0) },
+            // batch35：媒体带真宽高+缩略图，单图网格/详情
+            // 顶部图按原比例锁框，不再 4:3 放大裁切。
+            media: thread.images.isEmpty
+                ? thread.imageURLs.map { UnifiedMedia(url: $0) }
+                : thread.images.map {
+                    UnifiedMedia(url: $0.url,
+                                 thumbnailURL: $0.thumbnailURL,
+                                 width: $0.width, height: $0.height)
+                },
             counts: UnifiedCounts(comments: thread.replyCount,
                                   likes: thread.likeCount,
                                   views: thread.viewCount),
